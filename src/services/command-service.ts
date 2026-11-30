@@ -99,6 +99,12 @@ export class CommandService {
 					tableID: this.settings.updateIDs.iotoHelpDocs.tableID,
 					viewID: this.settings.updateIDs.iotoHelpDocs.viewID,
 					targetFolderPath: this.settings.iotoFrameworkPath,
+					// 预埋：该表将来加附件列时开启；默认关保证现有视图行为零变化
+					attachmentSync: {
+						enabled: false,
+						attachmentField: "Attachment",
+						skipDownload: false,
+					},
 				}),
 				iotoUpdate: false,
 				filterRecordsByDate: true,
@@ -136,6 +142,12 @@ export class CommandService {
 					tableID: this.settings.updateIDs.iotoSettingPlugin.tableID,
 					viewID: this.settings.updateIDs.iotoSettingPlugin.viewID,
 					targetFolderPath: `${this.app.vault.configDir}`,
+					// 预埋：该表将来加附件列时开启；默认关保证现有视图行为零变化
+					attachmentSync: {
+						enabled: false,
+						attachmentField: "Attachment",
+						skipDownload: false,
+					},
 				}),
 				reloadOB: true,
 				isPartOfAllUpdates: true,

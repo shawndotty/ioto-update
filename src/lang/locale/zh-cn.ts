@@ -231,4 +231,11 @@ export default {
 	"Pre-release rate limit fallback": "GitHub API 已限流，已回退到正式版。",
 	"Gitee version check failed":
 		"Gitee API 已限流或不可用，无法确认线上版本，未使用旧版本号代替。",
+	"Attachment download skipped: ": "已跳过附件下载：",
+	"Attachment missing in field: ": "附件列为空：",
+	"Attachment parts incomplete, missing: ": "附件分片不齐，缺少：",
+	"Attachment size or hash mismatch: ": "附件大小或哈希校验不符：",
+	"Attachment restored: ": "附件已还原：",
+	"Attachment columns missing, skipped table: ": "附件列缺失，已跳过整表：",
+	"Attachment fetch failed: ": "附件下载失败：",
 };

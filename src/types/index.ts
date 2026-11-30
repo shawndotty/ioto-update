@@ -86,12 +86,27 @@ export interface IOTOUpdateSettings {
 	};
 }
 
+/**
+ * 单表附件同步配置（预埋阶段只放在 table 对象上，不新增设置页 UI）。
+ * 默认关：`enabled` 未显式置 true 时，所有现有视图行为零变化。
+ */
+export interface AttachmentSyncConfig {
+	enabled: boolean;
+	/** 附件列名，缺省 "Attachment"（与新版 IOTOConfigText.attachmentSyncDefaults 对齐） */
+	attachmentField?: string;
+	/** 扩展名白名单：下载侧不使用，仅为将来上传侧预埋 */
+	extensions?: string[];
+	/** 只同步记录、不下载附件字节 */
+	skipDownload?: boolean;
+}
+
 export interface NocoDBTable {
 	viewID: string;
 	baseID?: string;
 	tableID?: string;
 	targetFolderPath: string;
 	intialSetup?: boolean;
+	attachmentSync?: AttachmentSyncConfig;
 }
 
 export interface NocoDBSettings {
@@ -105,6 +120,10 @@ export interface NocoDBSettings {
 			subFolder?: string;
 			extension?: string;
 			updatedIn?: string;
+			attachmentField?: string;
+			attachmentChunks?: string;
+			attachmentSize?: string;
+			attachmentHash?: string;
 		};
 	};
 }
@@ -122,9 +141,16 @@ export interface RecordFields {
 	SubFolderTW?: string;
 	Extension?: string;
 	UpdatedIn?: number;
+	/** 附件四列：列名固定（Attachment*），不走 buildFieldNames() 的语言后缀 */
+	Attachment?: any[];
+	AttachmentChunks?: number;
+	AttachmentSize?: number;
+	AttachmentHash?: string;
 }
 
 export interface Record {
+	/** 顶层 id：签名 URL 过期时按 recordId 重新 GET 记录刷新 */
+	id?: string;
 	fields: RecordFields;
 }
 

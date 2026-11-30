@@ -259,4 +259,11 @@ export default {
 		"GitHub API rate limit reached; falling back to the stable release.",
 	"Gitee version check failed":
 		"Gitee API is rate-limited or unavailable; cannot confirm the online version, and the old version number was not used.",
+	"Attachment download skipped: ": "Attachment download skipped: ",
+	"Attachment missing in field: ": "Attachment missing in field: ",
+	"Attachment parts incomplete, missing: ": "Attachment parts incomplete, missing: ",
+	"Attachment size or hash mismatch: ": "Attachment size or hash mismatch: ",
+	"Attachment restored: ": "Attachment restored: ",
+	"Attachment columns missing, skipped table: ": "Attachment columns missing, skipped table: ",
+	"Attachment fetch failed: ": "Attachment fetch failed: ",
 };
