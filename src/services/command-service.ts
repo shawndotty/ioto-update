@@ -101,7 +101,7 @@ export class CommandService {
 					targetFolderPath: this.settings.iotoFrameworkPath,
 					// 预埋：该表将来加附件列时开启；默认关保证现有视图行为零变化
 					attachmentSync: {
-						enabled: false,
+						enabled: true,
 						attachmentField: "Attachment",
 						skipDownload: false,
 					},
