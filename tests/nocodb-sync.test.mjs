@@ -75,7 +75,7 @@ function createVault({ files = {}, folders = [] } = {}) {
 	};
 }
 
-function createSync({ table, appOverrides = {}, fields } = {}) {
+function createSync({ table, appOverrides = {}, fields, options = {} } = {}) {
 	const nocodb = new NocoDB({
 		apiKey: 'airtable-token',
 		tables: table ? [table] : [],
@@ -84,7 +84,7 @@ function createSync({ table, appOverrides = {}, fields } = {}) {
 	});
 	const vault = createVault(appOverrides);
 	const app = { vault };
-	return { sync: new NocoDBSync(nocodb, app), vault };
+	return { sync: new NocoDBSync(nocodb, app, options), vault };
 }
 
 /** 用一次性的 fetch 桩替换全局 fetch，返回调用记录。 */
@@ -607,4 +607,152 @@ test('P6 分片不齐时原样落盘已取到的片并告警，不拼错文件',
 	assert.equal(vault.binaryWrites[0].path, 'IOTO/partial.part01-02.png');
 	assert.ok(!vault.binaryWrites.some((w) => w.path.endsWith('Partial.png')), '缺片不拼完整文件');
 	assert.ok(notices.some((n) => n.includes('parts incomplete') && n.includes('2')));
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// quiet 门控：一键链路静音附件过程提示，单命令（缺省）语义保持不变
+// ─────────────────────────────────────────────────────────────────────────────
+
+test('quiet 成功还原：不弹 Notice，附件照常落盘', async () => {
+	const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+	const { sync, vault } = createSync({ table: ATTACH_TABLE, options: { quiet: true } });
+	stubFetch([
+		META_COLUMNS_OK,
+		recordsResponse([{
+			id: 'rec1',
+			fields: {
+				Title: 'Pic',
+				Extension: 'png',
+				Attachment: [{ id: 'att1', filename: 'photo.png', url: 'https://signed/photo.png' }],
+				AttachmentSize: bytes.length,
+				AttachmentHash: shortHash(bytes),
+			},
+		}]),
+		bytesResponse(bytes),
+	]);
+	notices.length = 0;
+
+	await sync.createOrUpdateNotesInOBFromSourceTable(ATTACH_TABLE);
+
+	assert.deepEqual(notices, [], `静音时不该弹任何 Notice，实际: ${notices.join(' | ')}`);
+	assert.equal(vault.binaryWrites.length, 1);
+	assert.equal(vault.binaryWrites[0].path, 'IOTO/Pic.png');
+});
+
+test('quiet skipDownload：静音，且不下载、不落盘', async () => {
+	const table = { ...TABLE, attachmentSync: { enabled: true, skipDownload: true } };
+	const { sync, vault } = createSync({ table, options: { quiet: true } });
+	const calls = stubFetch([
+		META_COLUMNS_OK,
+		recordsResponse([{
+			id: 'rec1',
+			fields: {
+				Title: 'Skipped',
+				Extension: 'png',
+				Attachment: [{ id: 'att1', filename: 'skipped.png', url: 'https://signed/skipped' }],
+			},
+		}]),
+	]);
+	notices.length = 0;
+
+	await sync.createOrUpdateNotesInOBFromSourceTable(table);
+
+	assert.deepEqual(notices, []);
+	assert.equal(calls.length, 2, 'skipDownload 不应发起附件字节请求');
+	assert.equal(vault.binaryWrites.length, 0);
+});
+
+test('quiet 缺片：静音，已取到的片仍落盘、不拼完整文件', async () => {
+	const part1 = new Uint8Array([1, 2]);
+	const { sync, vault } = createSync({ table: ATTACH_TABLE, options: { quiet: true } });
+	stubFetch([
+		META_COLUMNS_OK,
+		recordsResponse([{
+			id: 'rec1',
+			fields: {
+				Title: 'Partial',
+				Extension: 'png',
+				Attachment: [{ id: 'p1', filename: 'partial.part01-02.png', url: 'https://signed/p1' }],
+			},
+		}]),
+		bytesResponse(part1),
+	]);
+	notices.length = 0;
+
+	await sync.createOrUpdateNotesInOBFromSourceTable(ATTACH_TABLE);
+
+	assert.deepEqual(notices, []);
+	assert.equal(vault.binaryWrites.length, 1);
+	assert.equal(vault.binaryWrites[0].path, 'IOTO/partial.part01-02.png');
+	assert.ok(!vault.binaryWrites.some((w) => w.path.endsWith('Partial.png')), '缺片不拼完整文件');
+});
+
+test('quiet size 不符：静音，仍不落盘', async () => {
+	const bytes = new Uint8Array([1, 2, 3]);
+	const { sync, vault } = createSync({ table: ATTACH_TABLE, options: { quiet: true } });
+	stubFetch([
+		META_COLUMNS_OK,
+		recordsResponse([{
+			id: 'rec1',
+			fields: {
+				Title: 'Bad',
+				Extension: 'png',
+				Attachment: [{ id: 'att1', filename: 'bad.png', url: 'https://signed/bad' }],
+				AttachmentSize: 999,
+				AttachmentHash: shortHash(bytes),
+			},
+		}]),
+		bytesResponse(bytes),
+	]);
+	notices.length = 0;
+
+	await sync.createOrUpdateNotesInOBFromSourceTable(ATTACH_TABLE);
+
+	assert.deepEqual(notices, []);
+	assert.equal(vault.binaryWrites.length, 0, '校验不符绝不落盘');
+});
+
+test('quiet 列缺失：静音，仍只发一次 meta 预检、不落盘', async () => {
+	const { sync, vault } = createSync({ table: ATTACH_TABLE, options: { quiet: true } });
+	const calls = stubFetch([{
+		ok: true,
+		status: 200,
+		json: async () => ({ tables: [{ id: 'tblTable', fields: [{ name: 'Attachment' }] }] }),
+	}]);
+	notices.length = 0;
+
+	await sync.createOrUpdateNotesInOBFromSourceTable(ATTACH_TABLE);
+
+	assert.deepEqual(notices, []);
+	assert.equal(calls.length, 1, '缺列时只发一次 meta 预检，不应继续取数');
+	assert.equal(vault.created.length, 0);
+	assert.equal(vault.binaryWrites.length, 0);
+});
+
+test('回归 quiet 缺省：单命令成功还原仍弹 Attachment restored', async () => {
+	const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+	const { sync, vault } = createSync({ table: ATTACH_TABLE });
+	stubFetch([
+		META_COLUMNS_OK,
+		recordsResponse([{
+			id: 'rec1',
+			fields: {
+				Title: 'Pic',
+				Extension: 'png',
+				Attachment: [{ id: 'att1', filename: 'photo.png', url: 'https://signed/photo.png' }],
+				AttachmentSize: bytes.length,
+				AttachmentHash: shortHash(bytes),
+			},
+		}]),
+		bytesResponse(bytes),
+	]);
+	notices.length = 0;
+
+	await sync.createOrUpdateNotesInOBFromSourceTable(ATTACH_TABLE);
+
+	assert.ok(
+		notices.some((n) => n.includes('Attachment restored')),
+		`缺省应保留提示，实际: ${notices.join(' | ')}`,
+	);
+	assert.equal(vault.binaryWrites.length, 1);
 });

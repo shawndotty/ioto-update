@@ -138,13 +138,32 @@ export interface RestoreOutcome {
 	failed: number;
 }
 
+export interface AttachmentSyncerOptions {
+	quiet?: boolean;
+}
+
 export class AttachmentSyncer {
 	private nocodb: NocoDB;
 	private vault: any;
+	private quiet: boolean;
 
-	constructor(nocodb: NocoDB, vault: any) {
+	constructor(
+		nocodb: NocoDB,
+		vault: any,
+		options: AttachmentSyncerOptions = {},
+	) {
 		this.nocodb = nocodb;
 		this.vault = vault;
+		this.quiet = options.quiet === true;
+	}
+
+	/** 与 NocoDBSync 的 quiet 口径一致：静音时降级为日志，不弹 UI。 */
+	private notify(message: string): void {
+		if (this.quiet) {
+			console.warn("[ioto-update] " + message);
+			return;
+		}
+		new Notice(message);
 	}
 
 	/**
@@ -288,7 +307,7 @@ export class AttachmentSyncer {
 
 		if (config.skipDownload) {
 			outcome.skipped += 1;
-			new Notice(t("Attachment download skipped: ") + validFileName);
+			this.notify(t("Attachment download skipped: ") + validFileName);
 			return outcome;
 		}
 
@@ -299,7 +318,7 @@ export class AttachmentSyncer {
 				result.reason === "no-attachment" || !result.groups.length
 					? t("Attachment missing in field: ")
 					: t("Attachment fetch failed: ");
-			new Notice(prefix + validFileName + ` (${config.attachmentField})`);
+			this.notify(prefix + validFileName + ` (${config.attachmentField})`);
 			return outcome;
 		}
 
@@ -315,7 +334,7 @@ export class AttachmentSyncer {
 					await this.writeAttachmentFileIfChanged(`${folderPath}/${part.name}`, part.bytes);
 					outcome.raw += 1;
 				}
-				new Notice(
+				this.notify(
 					t("Attachment parts incomplete, missing: ") +
 						validFileName +
 						" [" +
@@ -336,18 +355,18 @@ export class AttachmentSyncer {
 				group.meta.size !== bytes.length
 			) {
 				outcome.failed += 1;
-				new Notice(t("Attachment size or hash mismatch: ") + validFileName);
+				this.notify(t("Attachment size or hash mismatch: ") + validFileName);
 				continue;
 			}
 			if (group.meta.hash && group.meta.hash !== shortHash(bytes)) {
 				outcome.failed += 1;
-				new Notice(t("Attachment size or hash mismatch: ") + validFileName);
+				this.notify(t("Attachment size or hash mismatch: ") + validFileName);
 				continue;
 			}
 
 			await this.writeAttachmentFileIfChanged(targetPath, bytes);
 			outcome.restored += 1;
-			new Notice(
+			this.notify(
 				t("Attachment restored: ") + validFileName + ` (${group.parts.length})`,
 			);
 		}

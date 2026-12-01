@@ -50,7 +50,9 @@ export class NocoDBSync {
 		this.updatedIn = this.nocodb.recordFieldsNames.updatedIn;
 		this.onProgress = options.onProgress;
 		this.quiet = options.quiet === true;
-		this.attachmentSyncer = new AttachmentSyncer(this.nocodb, this.vault);
+		this.attachmentSyncer = new AttachmentSyncer(this.nocodb, this.vault, {
+			quiet: this.quiet,
+		});
 	}
 
 	getFetchSourceTable(sourceViewID: string): NocoDBTable | undefined {
@@ -221,11 +223,13 @@ export class NocoDBSync {
 				];
 				const missing = required.filter((name) => !columns.has(name));
 				if (missing.length) {
-					new Notice(
-						t("Attachment columns missing, skipped table: ") +
-							(directoryRootPath || sourceTable.viewID) +
-							" [" + missing.join(",") + "]",
-					);
+					if (!this.quiet) {
+						new Notice(
+							t("Attachment columns missing, skipped table: ") +
+								(directoryRootPath || sourceTable.viewID) +
+								" [" + missing.join(",") + "]",
+						);
+					}
 					return;
 				}
 			}

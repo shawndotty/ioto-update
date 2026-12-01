@@ -1123,3 +1123,29 @@ test('框架同步失败时不请求重载，但 finished 事件与 1/3 进度�
 	assert.ok(finished, 'finished 事件仍发出');
 	assert.ok(finished.summary.failed >= 5, '框架失败计入 summary.failed');
 });
+
+test('一键部署 / 完整更新的框架阶段把 quiet:true 透传给同步入口', async () => {
+	const cases = ['run-all-updates', 'full-update-ioto'];
+	for (const commandId of cases) {
+		const { service, commands } = createService({}, { manifests: ALL_MANIFESTS });
+		service.registerCommands();
+		const captured = [];
+		// 只 spy 入参、不真正执行同步：第 6 个参数是 progressOptions。
+		service.executeNocoDBCommand = async (...args) => {
+			captured.push(args[5]);
+		};
+
+		const stub = stubInstall(async () => ({ status: 'up-to-date' }));
+		try {
+			await commands.find((command) => command.id === commandId).callback();
+		} finally {
+			stub.restore();
+		}
+
+		assert.ok(captured.length > 0, `${commandId} 框架阶段应调用同步入口`);
+		assert.ok(
+			captured.every((options) => options && options.quiet === true),
+			`${commandId} 必须把 quiet:true 透传给 NocoDBSync（附件链路依赖它静音）`,
+		);
+	}
+});
