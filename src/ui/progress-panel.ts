@@ -20,6 +20,8 @@ import type {
 import { IOTO_PLUGINS } from "../services/plugin-registry";
 
 const RELOAD_DELAY_SECONDS = 3;
+/** 成功后面板停留时长；与 Notice 量级对齐，失败时返回 null 不调度。 */
+const AUTO_CLOSE_SECONDS = 5;
 
 const STAGE_LABEL_KEYS: Record<FullUpdateStageName, keyof typeof en> = {
 	framework: "Updating Framework",
@@ -54,6 +56,17 @@ function statusText(status: string): string {
 	}
 }
 
+/**
+ * finished 事件后面板是否自动关闭、以及延迟多久。
+ *
+ * 返回 null 表示「不调度」：失败必须保留面板让用户看错误明细。
+ * 不用 Infinity —— setTimeout(Infinity) 会被 ToInt32 钳成约 1ms，
+ * 反而让失败面板立刻关掉，与「失败保留」的口径相反。
+ */
+export function autoCloseDelayFor(summary: FullUpdateSummary): number | null {
+	return summary.failed === 0 ? AUTO_CLOSE_SECONDS * 1000 : null;
+}
+
 export class FullUpdateProgressPanel {
 	private containerEl: HTMLElement;
 	private barFillEl: HTMLElement;
@@ -68,7 +81,7 @@ export class FullUpdateProgressPanel {
 	/** 进度条当前值（单位同 done，允许小数：框架阶段的表内进度） */
 	private barValue = 0;
 	private reloadTimer: number | null = null;
-	private countdownTimer: number | null = null;
+	private autoCloseTimer: number | null = null;
 	private destroyed = false;
 	/** 面板关闭时通知宿主清掉持有，避免并发门禁把已关闭的旧面板当成仍在运行 */
 	private onDestroy?: () => void;
@@ -157,9 +170,18 @@ export class FullUpdateProgressPanel {
 				this.renderStage(event.stage, event.result, event.done);
 				break;
 
-			case "finished":
+			case "finished": {
 				this.renderFinished(event.summary);
+				// 成功才自动关；失败留屏看错误明细。reload 链路会在 requestReload 里反向取消。
+				const delay = autoCloseDelayFor(event.summary);
+				if (delay !== null) {
+					this.autoCloseTimer = window.setTimeout(
+						() => this.destroy(),
+						delay,
+					);
+				}
 				break;
+			}
 		}
 	}
 
@@ -168,6 +190,9 @@ export class FullUpdateProgressPanel {
 	 * 用户也可以点「立即重载」提前触发。
 	 */
 	requestReload(onReload: () => void) {
+		// reload 请求都发生在 finished 之后：必须在 5 秒自动关闭到点前撤掉，
+		// 否则用户看不到 3 秒倒计时与「立即重载」按钮。
+		this.cancelAutoClose();
 		if (this.destroyed) {
 			onReload();
 			return;
@@ -210,6 +235,14 @@ export class FullUpdateProgressPanel {
 		if (this.reloadTimer !== null) {
 			window.clearInterval(this.reloadTimer);
 			this.reloadTimer = null;
+		}
+		this.cancelAutoClose();
+	}
+
+	private cancelAutoClose() {
+		if (this.autoCloseTimer !== null) {
+			window.clearTimeout(this.autoCloseTimer);
+			this.autoCloseTimer = null;
 		}
 	}
 
