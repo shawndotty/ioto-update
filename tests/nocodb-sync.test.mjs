@@ -189,6 +189,18 @@ test('getAllRecordsFromTable 遇 401 时提示 token 失效并返回空数组', 
 	assert.ok(notices.includes('API Token Invalid'));
 });
 
+test('quiet 模式下 401 静音：不弹 token 失效 Notice，仍返回空数组', async () => {
+	const { sync } = createSync({ table: TABLE, options: { quiet: true } });
+	stubFetch([{ ok: false, status: 401, json: async () => ({}) }]);
+
+	notices.length = 0;
+	assert.deepEqual(
+		await sync.getAllRecordsFromTable('https://api.airtable.com/v0/app/tbl?'),
+		[],
+	);
+	assert.deepEqual(notices, [], '单命令静音时 token 失效不该弹 Notice');
+});
+
 test('createOrUpdateNotesInOBFromSourceTable 新建文件并清洗文件名', async () => {
 	const { sync, vault } = createSync({ table: { ...TABLE, intialSetup: true } });
 	stubFetch([
@@ -296,6 +308,42 @@ test('createOrUpdateNotesInOBFromSourceTable 对配置目录内的文件直接�
 		{ path: '.obsidian/snippets/Existing.css', content: 'new css' },
 	]);
 	assert.equal(vault.modified.length, 0, '配置目录不走 vault.modify');
+});
+
+test('quiet 模式下写配置目录失败：静音，不弹 Failed to write file', async () => {
+	const { sync, vault } = createSync({
+		table: { ...TABLE, targetFolderPath: '.obsidian' },
+		appOverrides: { files: { '.obsidian/snippets/Existing.css': 'old' } },
+		options: { quiet: true },
+	});
+	vault.adapter.write = async () => {
+		throw new Error('disk full');
+	};
+	stubFetch([
+		{
+			ok: true,
+			status: 200,
+			json: async () => ({
+				records: [
+					{
+						fields: {
+							Title: 'Existing',
+							SubFolder: 'snippets',
+							MD: 'new css',
+							Extension: 'css',
+						},
+					},
+				],
+			}),
+		},
+	]);
+
+	notices.length = 0;
+	await sync.createOrUpdateNotesInOBFromSourceTable({
+		...TABLE,
+		targetFolderPath: '.obsidian',
+	});
+	assert.deepEqual(notices, [], 'quiet 时写失败也不该弹 Notice');
 });
 
 test('createOrUpdateNotesInOBFromSourceTable 分批处理并在结束后提示完成', async () => {

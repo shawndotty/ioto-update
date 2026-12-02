@@ -246,6 +246,7 @@ export default {
 	"Updating Framework Setting Plugin": "Updating framework setting plugin",
 	"Updating Auxiliary Plugins": "Updating auxiliary plugins",
 	"Updating IOTO Update": "Updating IOTO Update",
+	"Updating Single Command": "Updating",
 	Skipped: "Skipped",
 	"Plugin updated": "Updated",
 	"Up to date": "Up to date",

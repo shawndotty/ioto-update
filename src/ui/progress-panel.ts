@@ -27,6 +27,7 @@ const STAGE_LABEL_KEYS: Record<FullUpdateStageName, keyof typeof en> = {
 	"aux-plugins": "Updating Auxiliary Plugins",
 	self: "Updating IOTO Update",
 	"essential-plugins": "Installing Essential Plugins",
+	"single-command": "Updating Single Command",
 };
 
 function pluginName(key: string): string {
@@ -69,8 +70,14 @@ export class FullUpdateProgressPanel {
 	private reloadTimer: number | null = null;
 	private countdownTimer: number | null = null;
 	private destroyed = false;
+	/** 面板关闭时通知宿主清掉持有，避免并发门禁把已关闭的旧面板当成仍在运行 */
+	private onDestroy?: () => void;
 
-	constructor(progressTitle: string = t("Full Update Progress")) {
+	constructor(
+		progressTitle: string = t("Full Update Progress"),
+		onDestroy?: () => void,
+	) {
+		this.onDestroy = onDestroy;
 		this.containerEl = document.body.createDiv({
 			cls: "ioto-full-update-panel",
 		});
@@ -123,6 +130,15 @@ export class FullUpdateProgressPanel {
 					this.setCurrent(
 						`${t("Updating Framework")} ${event.done}/${event.total}`,
 					);
+					this.setBarOnly(this.done + event.done / event.total);
+				}
+				break;
+
+			case "single-progress":
+				// 单命令阶段同样只推进度条（分母是 1，文件级进度填小数），
+				// 但文案用事件自带的命令名，避免显示成「正在更新框架文件」。
+				if (event.total > 0) {
+					this.setCurrent(`${event.label} ${event.done}/${event.total}`);
 					this.setBarOnly(this.done + event.done / event.total);
 				}
 				break;
@@ -187,6 +203,7 @@ export class FullUpdateProgressPanel {
 		this.destroyed = true;
 		this.clearTimers();
 		this.containerEl.remove();
+		this.onDestroy?.();
 	}
 
 	private clearTimers() {

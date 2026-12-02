@@ -16,6 +16,8 @@ import {
 	DEFAULT_SETTINGS,
 } from '../src/models/default-settings.ts';
 import { CommandService } from '../src/services/command-service.ts';
+import { AIPlatformSuggester } from '../src/suggesters/ai-platform-suggester.ts';
+import { ObsidianSyncer } from '../src/services/db-syncer/ob-syncer.ts';
 import { GithubService } from '../src/services/github-service.ts';
 import { GiteeService } from '../src/services/gitee-service.ts';
 import { notices } from './stubs/obsidian.mjs';
@@ -144,13 +146,13 @@ function createService(settingsOverrides = {}, options = {}) {
 	// 让既有的 reloads 断言仍指向「是否请求过重载」这一语义。
 	const panelEvents = [];
 	const reloadRequests = [];
-	service.createProgressPanel = () => ({
+	service.createProgressPanel = (title, onDestroy) => ({
 		handle: (event) => panelEvents.push(event),
 		requestReload: (onReload) => {
 			reloadRequests.push(onReload);
 			onReload();
 		},
-		destroy: () => {},
+		destroy: () => onDestroy?.(),
 	});
 	return {
 		service,
@@ -453,6 +455,8 @@ test('单命令连跑两次不会把上次的归一化选择粘到下一次', as
 
 	service.askMyIotoSubFolderMode = async () => 'unversioned';
 	await run();
+	// 面板保留结论；关掉它（等同点右上角 X）才允许下一条单命令执行。
+	service.destroyProgressPanel();
 	service.askMyIotoSubFolderMode = async () => 'versioned';
 	await run();
 
@@ -740,8 +744,8 @@ test('安装命令按 pluginDownloadSource 选择 GitHub / Gitee，并带上注�
 	]);
 });
 
-test('createNocoDBCommand 在同步抛错时用 Notice 展示错误信息', async () => {
-	const { service, commands } = createService();
+test('createNocoDBCommand 同步抛错时错误进面板明细、不再弹 Notice', async () => {
+	const { service, commands, panelEvents } = createService();
 	service.registerCommands();
 	service.executeNocoDBCommand = async () => {
 		throw new Error('network down');
@@ -749,7 +753,201 @@ test('createNocoDBCommand 在同步抛错时用 Notice 展示错误信息', asyn
 
 	notices.length = 0;
 	await commands.find((command) => command.id === 'get-core-files').callback();
-	assert.ok(notices.includes('network down'));
+	assert.deepEqual(notices, [], '单命令失败不该再弹 Notice');
+	const end = panelEvents.find(
+		(event) => event.type === 'stage-end' && event.stage === 'single-command',
+	);
+	assert.equal(end.result.status, 'failed');
+	assert.equal(end.result.items[0].detail, 'network down');
+	const finished = panelEvents.find((event) => event.type === 'finished');
+	assert.equal(finished.summary.failed, 1);
+	assert.equal(finished.summary.wroteAnything, false);
+});
+
+test('单命令发出完整事件序列并透传 quiet / onProgress', async () => {
+	const { service, commands, panelEvents } = createService();
+	service.registerCommands();
+	let seenOptions;
+	service.executeNocoDBCommand = async (...args) => {
+		seenOptions = args[args.length - 1];
+		seenOptions?.onProgress?.(1, 2);
+		seenOptions?.onProgress?.(2, 2);
+	};
+
+	notices.length = 0;
+	await commands.find((command) => command.id === 'get-core-files').callback();
+
+	assert.deepEqual(notices, [], '单命令不该再弹 Notice');
+	assert.equal(seenOptions.quiet, true, 'quiet 必须透传给 NocoDBSync');
+	assert.equal(typeof seenOptions.onProgress, 'function');
+	assert.deepEqual(
+		panelEvents.map((event) => event.type),
+		['stage-start', 'single-progress', 'single-progress', 'stage-end', 'finished'],
+	);
+	const start = panelEvents[0];
+	assert.equal(start.stage, 'single-command');
+	assert.equal(start.total, 1);
+	const end = panelEvents.find((event) => event.type === 'stage-end');
+	const label = end.result.items[0].label;
+	assert.ok(label && label.length > 0, 'label 必须是已翻译的命令名，不能是 undefined');
+	for (const progress of panelEvents.filter((e) => e.type === 'single-progress')) {
+		assert.equal(progress.label, label);
+		assert.equal(progress.total, 2, '文件级进度用原始分母喂进度条');
+	}
+	assert.deepEqual(end.result.items, [{ label, status: 'updated' }]);
+	const finished = panelEvents.find((event) => event.type === 'finished');
+	assert.deepEqual(finished.summary.stages, [end.result]);
+	assert.equal(finished.summary.total, 1);
+	assert.equal(finished.summary.done, 1);
+	assert.deepEqual(finished.summary.migratedIds, []);
+});
+
+test('get-myioto 取消子目录选择时不建面板、零事件', async () => {
+	const { service, commands, panelEvents } = createService();
+	service.askMyIotoSubFolderMode = async () => null;
+	service.registerCommands();
+	let executed = false;
+	service.executeNocoDBCommand = async () => {
+		executed = true;
+	};
+
+	notices.length = 0;
+	await commands.find((command) => command.id === 'get-myioto').callback();
+
+	assert.equal(executed, false);
+	assert.deepEqual(panelEvents, [], '面板尚未创建，取消时不留空壳');
+	assert.ok(notices.some((n) => n.includes('cancelled') || n.includes('取消')));
+});
+
+/** 让平台选择弹窗在单测里立即回调，无需真实 DOM。 */
+function stubPlatformPick(option) {
+	const original = AIPlatformSuggester.prototype.open;
+	AIPlatformSuggester.prototype.open = function () {
+		this.onChooseItem?.(option, {});
+	};
+	return () => {
+		AIPlatformSuggester.prototype.open = original;
+	};
+}
+
+test('get-skills 取消平台选择时不建面板、零事件', async () => {
+	const restore = stubPlatformPick(null);
+	try {
+		const { service, commands, panelEvents } = createService();
+		service.registerCommands();
+		let executed = false;
+		service.executeNocoDBCommand = async () => {
+			executed = true;
+		};
+
+		notices.length = 0;
+		await commands.find((command) => command.id === 'get-skills').callback();
+
+		assert.equal(executed, false);
+		assert.deepEqual(panelEvents, [], '未选平台时不留空面板');
+		assert.ok(notices.some((n) => n.includes('platform') || n.includes('平台')));
+	} finally {
+		restore();
+	}
+});
+
+test('get-skills 选完平台后走面板，执行中/完成 Notice 已移除', async () => {
+	const restore = stubPlatformPick({ value: '.codebuddy' });
+	try {
+		const { service, commands, panelEvents } = createService();
+		service.registerCommands();
+		let seenOptions;
+		service.executeNocoDBCommand = async (...args) => {
+			seenOptions = args[args.length - 1];
+			seenOptions?.onProgress?.(1, 1);
+		};
+
+		notices.length = 0;
+		await commands.find((command) => command.id === 'get-skills').callback();
+
+		assert.deepEqual(notices, [], 'get-skills 不该再弹执行中/完成 Notice');
+		assert.equal(seenOptions.quiet, true);
+		assert.equal(typeof seenOptions.onProgress, 'function');
+		assert.deepEqual(
+			panelEvents.map((event) => event.type),
+			['stage-start', 'single-progress', 'stage-end', 'finished'],
+		);
+		const end = panelEvents.find((event) => event.type === 'stage-end');
+		assert.equal(end.result.status, 'done');
+		const label = end.result.items[0].label;
+		assert.ok(label && label.length > 0);
+		assert.equal(
+			panelEvents.find((event) => event.type === 'single-progress').label,
+			label,
+		);
+	} finally {
+		restore();
+	}
+});
+
+test('get-css 走面板倒计时重载，不再用 1 秒 setTimeout', async () => {
+	const { service, commands, reloadRequests, reloads, panelEvents } =
+		createService();
+	service.registerCommands();
+	service.executeNocoDBCommand = async () => {};
+
+	await commands.find((command) => command.id === 'get-css').callback();
+
+	assert.equal(reloadRequests.length, 1, '重载必须交给面板倒计时');
+	assert.deepEqual(reloads, ['app:reload']);
+	assert.equal(panelEvents.find((e) => e.type === 'finished').summary.done, 1);
+});
+
+test('已有面板时拒绝新单命令，关闭面板后可再次执行', async () => {
+	const { service, commands, panelEvents } = createService();
+	service.registerCommands();
+	let runs = 0;
+	service.executeNocoDBCommand = async () => {
+		runs += 1;
+	};
+	const run = commands.find((command) => command.id === 'get-core-files').callback;
+
+	notices.length = 0;
+	await run();
+	await run();
+	assert.equal(runs, 1, '面板仍在时第二条命令应被拒绝');
+	assert.equal(
+		panelEvents.filter((e) => e.type === 'stage-start').length,
+		1,
+		'被拒绝的命令不应建新面板',
+	);
+	assert.ok(notices.some((n) => n.includes('wait') || n.includes('稍等')));
+
+	service.destroyProgressPanel();
+	await run();
+	assert.equal(runs, 2, '面板关闭后应恢复可执行');
+});
+
+test('executeNocoDBCommand 把 quiet 透传给 ObsidianSyncer（API Key 过期静音）', async () => {
+	const { service } = createService();
+	let seenQuiet;
+	const original = ObsidianSyncer.prototype.onlyFetchFromNocoDB;
+	ObsidianSyncer.prototype.onlyFetchFromNocoDB = async function (...args) {
+		seenQuiet = args[4];
+	};
+	try {
+		await service.executeNocoDBCommand(
+			{
+				baseID: 'a',
+				tableID: 't',
+				viewID: 'v',
+				targetFolderPath: 'x',
+			},
+			true,
+			false,
+			'token',
+			false,
+			{ quiet: true },
+		);
+	} finally {
+		ObsidianSyncer.prototype.onlyFetchFromNocoDB = original;
+	}
+	assert.equal(seenQuiet, true);
 });
 
 // ---------------------------------------------------------------------------

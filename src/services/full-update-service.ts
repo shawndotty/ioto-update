@@ -17,7 +17,8 @@ export type FullUpdateStageName =
 	| "setting-plugin"
 	| "aux-plugins"
 	| "self"
-	| "essential-plugins";
+	| "essential-plugins"
+	| "single-command";
 
 export interface StageItem {
 	label: string;
@@ -48,6 +49,13 @@ export interface FullUpdateSummary {
 export type FullUpdateEvent =
 	| { type: "stage-start"; stage: FullUpdateStageName; total: number }
 	| { type: "framework-progress"; done: number; total: number }
+	| {
+			type: "single-progress";
+			done: number;
+			total: number;
+			/** 命令名（已翻译），面板据此覆盖写死的框架阶段文案 */
+			label: string;
+	  }
 	| {
 			type: "plugin-progress";
 			stage: FullUpdateStageName;

@@ -236,19 +236,20 @@ export class CommandService {
 						targetFolderPath: (platform as any).value,
 					};
 
-					try {
-						new Notice(
-							`${t("Executing")} ${t("Update Skills")}...`,
-						);
-						await this.withDisabledTemplaterTrigger(async () => {
-							await this.executeNocoDBCommand(tableConfig);
-						});
-						new Notice(`${t("Update Skills")} ${t("completed")}`);
-					} catch (error) {
-						new Notice(
-							`${t("Update Skills")} ${t("failed")}: ${error.message}`,
-						);
-					}
+					await this.runSingleUpdateWithProgress({
+						name: t("Update Skills"),
+						run: (progressOptions) =>
+							this.withDisabledTemplaterTrigger(async () => {
+								await this.executeNocoDBCommand(
+									tableConfig,
+									true,
+									false,
+									this.settings.updateAPIKey,
+									false,
+									progressOptions,
+								);
+							}),
+					});
 				},
 			});
 
@@ -404,6 +405,7 @@ export class CommandService {
 			iotoUpdate,
 			this.settings.updateAPIKeyIsValid,
 			filterRecordsByDate,
+			progressOptions?.quiet === true,
 		);
 	}
 
@@ -470,27 +472,33 @@ export class CommandService {
 							: { ...tableConfig };
 				}
 
-				try {
-					await this.withDisabledTemplaterTrigger(async () => {
-						await this.executeNocoDBCommand(
-							runConfig,
-							iotoUpdate,
-							filterRecordsByDate,
-							apiKey,
-							forceEnSyncFields,
-						);
-					});
-				} catch (error) {
-					new Notice(error.message);
-				} finally {
-					if (reloadOB) {
-						setTimeout(async () => {
-							if (id === "get-setting-plugin") {
-								await this.enableIotoSettingsPlugin();
-							}
-							this.app.commands.executeCommandById("app:reload");
-						}, 1000);
-						return;
+				await this.runSingleUpdateWithProgress({
+					name,
+					run: (progressOptions) =>
+						this.withDisabledTemplaterTrigger(async () => {
+							await this.executeNocoDBCommand(
+								runConfig,
+								iotoUpdate,
+								filterRecordsByDate,
+								apiKey,
+								forceEnSyncFields,
+								progressOptions,
+							);
+						}),
+				});
+
+				// reloadOB 命令走面板倒计时：结论先留在面板上，再 3 秒重载。
+				if (reloadOB) {
+					const reload = async () => {
+						if (id === "get-setting-plugin") {
+							await this.enableIotoSettingsPlugin();
+						}
+						this.app.commands.executeCommandById("app:reload");
+					};
+					if (this.progressPanel) {
+						this.progressPanel.requestReload(reload);
+					} else {
+						await reload();
 					}
 				}
 			},
@@ -907,7 +915,10 @@ export class CommandService {
 	 * 进度面板工厂。单测里覆写成 `() => null` 即可完全脱离 DOM。
 	 */
 	createProgressPanel(title?: string): FullUpdateProgressPanel | null {
-		return new FullUpdateProgressPanel(title);
+		const panel = new FullUpdateProgressPanel(title, () => {
+			if (this.progressPanel === panel) this.progressPanel = null;
+		});
+		return panel;
 	}
 
 	destroyProgressPanel() {
@@ -915,6 +926,86 @@ export class CommandService {
 			this.progressPanel.destroy();
 			this.progressPanel = null;
 		}
+	}
+
+	/**
+	 * 带面板执行一条「从 Airtable 取记录写文件」的单命令。
+	 *
+	 * 复用一键更新的进度面板与 FullUpdateEvent 契约，但不走编排器：
+	 * 单命令只有一个单位（total = 1），文件级进度填小数只推进度条。
+	 * `name` 是已经翻译好的命令名（调用方传入 t(...) 的结果）。
+	 */
+	private async runSingleUpdateWithProgress(config: {
+		name: string;
+		run: (options: NocoDBSyncOptions) => Promise<void>;
+	}): Promise<void> {
+		if (this.progressPanel !== null) {
+			// 已有面板（一键更新/部署或另一条单命令）时拒绝，避免单字段被互相覆盖。
+			// 用户关闭面板后宿主会清掉引用，下次命令即可正常执行。
+			new Notice(t("Updating, plese wait for a moment"));
+			return;
+		}
+		this.destroyProgressPanel();
+		const panel = this.createProgressPanel(config.name);
+		this.progressPanel = panel;
+		const total = 1;
+		const label = config.name;
+
+		// 面板异常绝不能打断更新（同一键 try/catch 照抄 full-update-service）
+		const emit = (event: FullUpdateEvent) => {
+			try {
+				panel?.handle(event);
+			} catch (e) {
+				console.error("Full update progress panel error:", e);
+			}
+		};
+
+		emit({ type: "stage-start", stage: "single-command", total });
+
+		let result: StageResult;
+		let wroteAnything = false;
+		let failed = 0;
+		try {
+			await config.run({
+				quiet: true,
+				onProgress: (done, all) => {
+					emit({ type: "single-progress", done, total: all, label });
+				},
+			});
+			wroteAnything = true;
+			result = {
+				stage: "single-command",
+				status: "done",
+				items: [{ label, status: "updated" }],
+			};
+		} catch (error) {
+			failed = 1;
+			result = {
+				stage: "single-command",
+				status: "failed",
+				items: [
+					{
+						label,
+						status: "failed",
+						detail:
+							error instanceof Error ? error.message : String(error),
+					},
+				],
+			};
+		}
+
+		emit({ type: "stage-end", stage: "single-command", done: 1, result });
+		emit({
+			type: "finished",
+			summary: {
+				total,
+				done: 1,
+				wroteAnything,
+				migratedIds: [],
+				failed,
+				stages: [result],
+			},
+		});
 	}
 
 	/**

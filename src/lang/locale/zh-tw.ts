@@ -219,6 +219,7 @@ export default {
 	"Updating Framework Setting Plugin": "正在更新框架 Setting 外掛",
 	"Updating Auxiliary Plugins": "正在更新輔助外掛",
 	"Updating IOTO Update": "正在更新 IOTO Update 自身",
+	"Updating Single Command": "正在更新",
 	Skipped: "已跳過",
 	"Plugin updated": "已更新",
 	"Up to date": "已是最新",

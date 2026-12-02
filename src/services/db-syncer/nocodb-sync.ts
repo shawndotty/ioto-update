@@ -162,7 +162,7 @@ export class NocoDBSync {
 					},
 				});
 				if (!response.ok && response.status === 401) {
-					new Notice(t("API_Token_Invalid"), 2000);
+					if (!this.quiet) new Notice(t("API_Token_Invalid"), 2000);
 					return [];
 				}
 				// fetch 返回的是 Response 对象，需要调用 .json() 获取数据
@@ -322,7 +322,8 @@ export class NocoDBSync {
 					await vault.adapter
 						.write(notePath, noteContent)
 						.catch((r: any) => {
-							new Notice(t("Failed to write file: ") + r);
+							if (!this.quiet)
+								new Notice(t("Failed to write file: ") + r);
 						});
 					configDirModified++;
 				} else {
