@@ -214,6 +214,7 @@ test('授权通过时注册 5 个数据源命令 + 一键部署 + 安装类命�
 			'run-all-updates',
 			'full-update-ioto',
 			'get-skills',
+			'download-ioto-obps',
 			'update-user-permissions',
 			'install-itg-from-github',
 			'install-ioto-dashboard-from-github',
@@ -882,6 +883,102 @@ test('get-skills 选完平台后走面板，执行中/完成 Notice 已移除', 
 		);
 	} finally {
 		restore();
+	}
+});
+
+// ---------------------------------------------------------------------------
+// download-ioto-obps：IOTO 推荐主题与插件下载通道
+// ---------------------------------------------------------------------------
+
+const OBPS_SETTINGS = {
+	...SETTINGS,
+	updateIDs: {
+		...SETTINGS.updateIDs,
+		iotoOBPS: { baseID: 'appOBPS', tableID: 'tblOBPS', viewID: 'viwOBPS' },
+	},
+};
+
+test('download-ioto-obps 按 iotoOBPS 组装附件同步配置并在下载后走面板倒计时重载', async () => {
+	const { service, commands, reloadRequests } = createService(OBPS_SETTINGS);
+	service.registerCommands();
+	const command = commands.find((item) => item.id === 'download-ioto-obps');
+	assert.ok(command, 'download-ioto-obps 应出现在命令面板');
+	assert.match(command.name, /IOTO/);
+
+	let seen;
+	service.executeNocoDBCommand = async (...args) => {
+		seen = args;
+	};
+	await command.callback();
+
+	const [config, iotoUpdate, filterByDate, apiKey, forceEn, options] = seen;
+	assert.deepEqual(config, {
+		baseID: 'appOBPS',
+		tableID: 'tblOBPS',
+		viewID: 'viwOBPS',
+		targetFolderPath: '.obsidian',
+		attachmentSync: {
+			enabled: true,
+			attachmentField: 'Attachment',
+			skipDownload: false,
+		},
+	});
+	assert.deepEqual(
+		[iotoUpdate, filterByDate, apiKey, forceEn],
+		[true, false, VALID_API_KEY, false],
+	);
+	assert.equal(options.quiet, true);
+	assert.equal(reloadRequests.length, 1, '下载后必须交给面板倒计时重载');
+});
+
+test('download-ioto-obps 不进两个一键更新', async () => {
+	for (const id of ['run-all-updates', 'full-update-ioto']) {
+		const { service, commands } = createService(OBPS_SETTINGS, {
+			manifests: ALL_MANIFESTS,
+		});
+		service.registerCommands();
+		service.createProgressPanel = () => null;
+		const tables = [];
+		service.executeNocoDBCommand = async (config) => {
+			tables.push(config.viewID);
+		};
+		const stub = stubInstall(async () => ({ status: 'up-to-date' }));
+		try {
+			await commands.find((command) => command.id === id).callback();
+		} finally {
+			stub.restore();
+		}
+		assert.deepEqual(
+			tables,
+			['viwCore', 'viwHelp', 'viwMy', 'viwCss', 'viwSetting'],
+			`${id} 不应带 OBPS 通道`,
+		);
+	}
+});
+
+test('download-ioto-obps 缺 iotoOBPS 或三个 ID 皆空时早退', async () => {
+	const cases = [
+		createService(), // SETTINGS 无 iotoOBPS 字段
+		createService({
+			updateIDs: {
+				...SETTINGS.updateIDs,
+				iotoOBPS: { baseID: '', tableID: '', viewID: '' },
+			},
+		}),
+	];
+	for (const { service, commands, panelEvents } of cases) {
+		service.registerCommands();
+		let executed = false;
+		service.executeNocoDBCommand = async () => {
+			executed = true;
+		};
+		notices.length = 0;
+		await commands
+			.find((command) => command.id === 'download-ioto-obps')
+			.callback();
+		assert.equal(executed, false, '空 ID 不应触发取数');
+		assert.deepEqual(panelEvents, [], '空 ID 不应建面板');
+		assert.ok(notices.some((notice) => notice.includes('OBPS')));
 	}
 });
 

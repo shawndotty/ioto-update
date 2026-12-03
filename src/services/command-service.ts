@@ -253,6 +253,59 @@ export class CommandService {
 				},
 			});
 
+			// 独立的新下载通道：IOTO 推荐的第三方插件与主题（AirTable 的 iotoOBPS 表）。
+			// 不进 getCommandConfigs()，因此不会被两个一键更新带上；落盘后走面板倒计时重载。
+			this.addCommand({
+				id: "download-ioto-obps",
+				name: t("Download IOTO Recommended Themes And Plugins"),
+				callback: async () => {
+					const obpsIDs = this.settings.updateIDs.iotoOBPS;
+					if (
+						!obpsIDs ||
+						(!obpsIDs.baseID && !obpsIDs.tableID && !obpsIDs.viewID)
+					) {
+						new Notice(t("IOTO OBPS IDs not configured"));
+						return;
+					}
+
+					const tableConfig: NocoDBTable = {
+						baseID: obpsIDs.baseID || "",
+						tableID: obpsIDs.tableID || "",
+						viewID: obpsIDs.viewID || "",
+						targetFolderPath: this.app.vault.configDir,
+						attachmentSync: {
+							enabled: true,
+							attachmentField: "Attachment",
+							skipDownload: false,
+						},
+					};
+
+					await this.runSingleUpdateWithProgress({
+						name: t("Download IOTO Recommended Themes And Plugins"),
+						run: (progressOptions) =>
+							this.withDisabledTemplaterTrigger(async () => {
+								await this.executeNocoDBCommand(
+									tableConfig,
+									true,
+									false,
+									this.settings.updateAPIKey,
+									false,
+									progressOptions,
+								);
+							}),
+					});
+
+					// 独立命令没有 reloadOB 机制，按 createNocoDBCommand 同款补面板倒计时重载。
+					const reload = () =>
+						this.app.commands.executeCommandById("app:reload");
+					if (this.progressPanel) {
+						this.progressPanel.requestReload(reload);
+					} else {
+						reload();
+					}
+				},
+			});
+
 			this.addCommand({
 				id: "update-user-permissions",
 				name: t("Update User Permissions"),

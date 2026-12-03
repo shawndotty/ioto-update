@@ -158,6 +158,8 @@ export default {
 	GitHub: "GitHub",
 	Gitee: "Gitee",
 	"Update Skills": "更新技能",
+	"Download IOTO Recommended Themes And Plugins": "下载IOTO推荐主题与插件",
+	"IOTO OBPS IDs not configured": "IOTO OBPS 配置缺失",
 	TRAE: "TRAE",
 	Workbuddy: "Workbuddy",
 	DSH: "DeepSeek Harness",

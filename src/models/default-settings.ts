@@ -45,5 +45,10 @@ export const DEFAULT_SETTINGS: IOTOUpdateSettings = {
 			tableID: "",
 			viewID: "",
 		},
+		iotoOBPS: {
+			baseID: "",
+			tableID: "",
+			viewID: "",
+		},
 	},
 };

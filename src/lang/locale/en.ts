@@ -174,6 +174,9 @@ export default {
 	GitHub: "GitHub",
 	Gitee: "Gitee",
 	"Update Skills": "Update Skills",
+	"Download IOTO Recommended Themes And Plugins":
+		"Download IOTO Recommended Themes And Plugins",
+	"IOTO OBPS IDs not configured": "IOTO OBPS IDs not configured",
 	TRAE: "TRAE",
 	Workbuddy: "Workbuddy",
 	DSH: "DeepSeek Harness",

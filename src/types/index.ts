@@ -83,6 +83,11 @@ export interface IOTOUpdateSettings {
 			tableID: string;
 			viewID: string;
 		};
+		iotoOBPS?: {
+			baseID: string;
+			tableID: string;
+			viewID: string;
+		};
 	};
 }
 
