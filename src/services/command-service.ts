@@ -16,7 +16,7 @@ import { GithubService } from "./github-service";
 import { GiteeService } from "./gitee-service";
 import { PluginService } from "./plugin-service";
 import { AIPlatformSuggester } from "../suggesters/ai-platform-suggester";
-import { IOTO_PLUGINS, IOTOPluginEntry, isSSGViewIDAllowed } from "./plugin-registry";
+import { IOTO_PLUGINS, IOTOPluginEntry, isPluginVisible } from "./plugin-registry";
 import { isPreReleaseChannel } from "./channel";
 import {
 	runFullUpdate,
@@ -326,8 +326,12 @@ export class CommandService {
 				},
 			});
 
+			const ssgEntry = IOTO_PLUGINS.find(
+				(p) => p.key === "sync-script-generator",
+			)!;
 			if (
-				isSSGViewIDAllowed(
+				isPluginVisible(
+					ssgEntry,
 					this.plugin.settings.updateIDs.iotoSettingPlugin?.viewID,
 				)
 			) {
@@ -416,13 +420,23 @@ export class CommandService {
 				},
 			});
 
-			this.addCommand({
-				id: "install-sync-with-mdb-from-github",
-				name: t("Install Sync with MDB") + t("PluginIndicator"),
-				callback: async () => {
-					await this.installPluginByKey("ob-sync-with-mdb");
-				},
-			});
+			const mdbEntry = IOTO_PLUGINS.find(
+				(p) => p.key === "ob-sync-with-mdb",
+			)!;
+			if (
+				isPluginVisible(
+					mdbEntry,
+					this.plugin.settings.updateIDs.iotoSettingPlugin?.viewID,
+				)
+			) {
+				this.addCommand({
+					id: "install-sync-with-mdb-from-github",
+					name: t("Install Sync with MDB") + t("PluginIndicator"),
+					callback: async () => {
+						await this.installPluginByKey("ob-sync-with-mdb");
+					},
+				});
+			}
 		}
 	}
 
@@ -875,7 +889,7 @@ export class CommandService {
 	/**
 	 * 阶段 3 的单个辅助插件：
 	 * - 未安装 → 跳过（不下载、不新建目录）；
-	 * - SSG 白名单外 → 跳过；
+	 * - 当前 viewID 下不可见（SSG 仅同步版 / MDB 仅非同步版）→ 跳过；
 	 * - 否则静音更新，结果由返回值上报。
 	 */
 	async updateAuxPluginByKey(key: string): Promise<InstallPluginResult> {
@@ -885,8 +899,8 @@ export class CommandService {
 		}
 
 		if (
-			entry.requireViewID &&
-			!isSSGViewIDAllowed(
+			!isPluginVisible(
+				entry,
 				this.plugin.settings.updateIDs.iotoSettingPlugin?.viewID,
 			)
 		) {

@@ -16,7 +16,7 @@ import { UpdateChannel } from "../services/install-types";
 import {
 	IOTO_PLUGINS,
 	IOTOPluginEntry,
-	isSSGViewIDAllowed,
+	isPluginVisible,
 } from "../services/plugin-registry";
 import { IOTOUpdateSettings } from "../types";
 import { FolderSuggest } from "./pickers/folder-picker";
@@ -356,8 +356,8 @@ export class IOTOUpdateSettingTab extends PluginSettingTab {
 		const list = containerEl.createDiv("ioto-plugins-list");
 
 		IOTO_PLUGINS.forEach((entry) => {
-			// 同步脚本生成器仅对特定 viewID 用户开放，与命令面板逻辑保持一致
-			if (entry.requireViewID && !isSSGViewIDAllowed(viewID)) {
+			// 按可见性门禁过滤（SSG 仅同步版、MDB 仅非同步版），与命令面板逻辑保持一致
+			if (!isPluginVisible(entry, viewID)) {
 				return;
 			}
 

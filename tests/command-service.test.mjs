@@ -255,6 +255,38 @@ test('同步脚本生成器的安装命令受 iotoSettingPlugin.viewID 白名单
 	);
 });
 
+test('OB Sync With MDB 的安装命令仅在非同步版注册', () => {
+	const sync = createService({
+		updateIDs: {
+			...SETTINGS.updateIDs,
+			iotoSettingPlugin: {
+				baseID: 'appSetting',
+				tableID: 'tblSetting',
+				viewID: 'viwZvtQy1GDWu00sA',
+			},
+		},
+	});
+	sync.service.registerCommands();
+	assert.equal(
+		sync.commands.some((command) => command.id === 'install-sync-with-mdb-from-github'),
+		false,
+		'同步版不应注册 MDB 安装命令',
+	);
+	assert.equal(
+		sync.commands.some((command) => command.id === 'install-ssg-from-github'),
+		true,
+		'同步版 SSG 命令应照常注册',
+	);
+
+	const nonSync = createService();
+	nonSync.service.registerCommands();
+	assert.equal(
+		nonSync.commands.some((command) => command.id === 'install-sync-with-mdb-from-github'),
+		true,
+		'非同步版仍应注册 MDB 安装命令',
+	);
+});
+
 test('一键部署只跑 isPartOfAllUpdates 的 5 个数据源，并只给 MyIOTO 打 intialSetup', async () => {
 	const { service, commands, enabled, reloads, installedKeys } = createService();
 	service.registerCommands();
@@ -1110,6 +1142,41 @@ test('未安装的辅助插件直接跳过，不进下载队列', async () => {
 		], '编排链路必须静音且不自动重载');
 	} finally {
 		stub.restore();
+	}
+});
+
+test('OB Sync With MDB 一键更新：同步版跳过、非同步版照常更新', async () => {
+	const manifests = {
+		'ob-sync-with-mdb': { id: 'ob-sync-with-mdb', version: '2.0.6' },
+	};
+	const syncViewIDs = {
+		...SETTINGS.updateIDs,
+		iotoSettingPlugin: {
+			baseID: 'appSetting',
+			tableID: 'tblSetting',
+			viewID: 'viwZvtQy1GDWu00sA',
+		},
+	};
+
+	const sync = createService({ updateIDs: syncViewIDs }, { manifests });
+	const syncStub = stubInstall(async () => ({ status: 'updated' }));
+	try {
+		const result = await sync.service.updateAuxPluginByKey('ob-sync-with-mdb');
+		assert.equal(result.status, 'skipped');
+		assert.equal(result.error, 'view-id');
+		assert.deepEqual(syncStub.calls, [], '同步版不该发任何下载请求');
+	} finally {
+		syncStub.restore();
+	}
+
+	const nonSync = createService({}, { manifests });
+	const nonSyncStub = stubInstall(async () => ({ status: 'updated' }));
+	try {
+		const result = await nonSync.service.updateAuxPluginByKey('ob-sync-with-mdb');
+		assert.equal(result.status, 'updated');
+		assert.equal(nonSyncStub.calls.length, 1, '非同步版仍应下载更新');
+	} finally {
+		nonSyncStub.restore();
 	}
 });
 
