@@ -16,14 +16,19 @@ import { GithubService } from "./github-service";
 import { GiteeService } from "./gitee-service";
 import { PluginService } from "./plugin-service";
 import { AIPlatformSuggester } from "../suggesters/ai-platform-suggester";
-import { IOTO_PLUGINS, IOTOPluginEntry, isSSGViewIDAllowed } from "./plugin-registry";
+import { IOTO_PLUGINS, IOTOPluginEntry, isPluginVisible } from "./plugin-registry";
+import { isPreReleaseChannel } from "./channel";
 import {
 	runFullUpdate,
 	FullUpdateEvent,
 	StageItem,
 	StageResult,
 } from "./full-update-service";
-import { InstallPluginResult } from "./install-types";
+import {
+	InstallPluginOptions,
+	InstallPluginResult,
+	UpdateChannel,
+} from "./install-types";
 import { FullUpdateProgressPanel } from "../ui/progress-panel";
 import {
 	askMyIotoSubFolderMode,
@@ -94,6 +99,12 @@ export class CommandService {
 					tableID: this.settings.updateIDs.iotoHelpDocs.tableID,
 					viewID: this.settings.updateIDs.iotoHelpDocs.viewID,
 					targetFolderPath: this.settings.iotoFrameworkPath,
+					// 预埋：该表将来加附件列时开启；默认关保证现有视图行为零变化
+					attachmentSync: {
+						enabled: true,
+						attachmentField: "Attachment",
+						skipDownload: false,
+					},
 				}),
 				iotoUpdate: false,
 				filterRecordsByDate: true,
@@ -131,6 +142,12 @@ export class CommandService {
 					tableID: this.settings.updateIDs.iotoSettingPlugin.tableID,
 					viewID: this.settings.updateIDs.iotoSettingPlugin.viewID,
 					targetFolderPath: `${this.app.vault.configDir}`,
+					// 预埋：该表将来加附件列时开启；默认关保证现有视图行为零变化
+					attachmentSync: {
+						enabled: true,
+						attachmentField: "Attachment",
+						skipDownload: false,
+					},
 				}),
 				reloadOB: true,
 				isPartOfAllUpdates: true,
@@ -219,18 +236,72 @@ export class CommandService {
 						targetFolderPath: (platform as any).value,
 					};
 
-					try {
-						new Notice(
-							`${t("Executing")} ${t("Update Skills")}...`,
-						);
-						await this.withDisabledTemplaterTrigger(async () => {
-							await this.executeNocoDBCommand(tableConfig);
-						});
-						new Notice(`${t("Update Skills")} ${t("completed")}`);
-					} catch (error) {
-						new Notice(
-							`${t("Update Skills")} ${t("failed")}: ${error.message}`,
-						);
+					await this.runSingleUpdateWithProgress({
+						name: t("Update Skills"),
+						run: (progressOptions) =>
+							this.withDisabledTemplaterTrigger(async () => {
+								await this.executeNocoDBCommand(
+									tableConfig,
+									true,
+									false,
+									this.settings.updateAPIKey,
+									false,
+									progressOptions,
+								);
+							}),
+					});
+				},
+			});
+
+			// 独立的新下载通道：IOTO 推荐的第三方插件与主题（AirTable 的 iotoOBPS 表）。
+			// 不进 getCommandConfigs()，因此不会被两个一键更新带上；落盘后走面板倒计时重载。
+			this.addCommand({
+				id: "download-ioto-obps",
+				name: t("Download IOTO Recommended Themes And Plugins"),
+				callback: async () => {
+					const obpsIDs = this.settings.updateIDs.iotoOBPS;
+					if (
+						!obpsIDs ||
+						(!obpsIDs.baseID && !obpsIDs.tableID && !obpsIDs.viewID)
+					) {
+						new Notice(t("IOTO OBPS IDs not configured"));
+						return;
+					}
+
+					const tableConfig: NocoDBTable = {
+						baseID: obpsIDs.baseID || "",
+						tableID: obpsIDs.tableID || "",
+						viewID: obpsIDs.viewID || "",
+						targetFolderPath: this.app.vault.configDir,
+						attachmentSync: {
+							enabled: true,
+							attachmentField: "Attachment",
+							skipDownload: false,
+						},
+					};
+
+					await this.runSingleUpdateWithProgress({
+						name: t("Download IOTO Recommended Themes And Plugins"),
+						run: (progressOptions) =>
+							this.withDisabledTemplaterTrigger(async () => {
+								await this.executeNocoDBCommand(
+									tableConfig,
+									true,
+									false,
+									this.settings.updateAPIKey,
+									false,
+									progressOptions,
+								);
+							}),
+					});
+
+					// 独立命令没有 reloadOB 机制，按 createNocoDBCommand 同款补面板倒计时重载。
+					const reload = () =>
+						this.app.commands.executeCommandById("app:reload");
+					if (this.progressPanel) {
+						this.progressPanel.requestReload(reload);
+					} else {
+						reload();
 					}
 				},
 			});
@@ -255,8 +326,12 @@ export class CommandService {
 				},
 			});
 
+			const ssgEntry = IOTO_PLUGINS.find(
+				(p) => p.key === "sync-script-generator",
+			)!;
 			if (
-				isSSGViewIDAllowed(
+				isPluginVisible(
+					ssgEntry,
 					this.plugin.settings.updateIDs.iotoSettingPlugin?.viewID,
 				)
 			) {
@@ -345,13 +420,23 @@ export class CommandService {
 				},
 			});
 
-			this.addCommand({
-				id: "install-sync-with-mdb-from-github",
-				name: t("Install Sync with MDB") + t("PluginIndicator"),
-				callback: async () => {
-					await this.installPluginByKey("ob-sync-with-mdb");
-				},
-			});
+			const mdbEntry = IOTO_PLUGINS.find(
+				(p) => p.key === "ob-sync-with-mdb",
+			)!;
+			if (
+				isPluginVisible(
+					mdbEntry,
+					this.plugin.settings.updateIDs.iotoSettingPlugin?.viewID,
+				)
+			) {
+				this.addCommand({
+					id: "install-sync-with-mdb-from-github",
+					name: t("Install Sync with MDB") + t("PluginIndicator"),
+					callback: async () => {
+						await this.installPluginByKey("ob-sync-with-mdb");
+					},
+				});
+			}
 		}
 	}
 
@@ -387,6 +472,7 @@ export class CommandService {
 			iotoUpdate,
 			this.settings.updateAPIKeyIsValid,
 			filterRecordsByDate,
+			progressOptions?.quiet === true,
 		);
 	}
 
@@ -453,27 +539,33 @@ export class CommandService {
 							: { ...tableConfig };
 				}
 
-				try {
-					await this.withDisabledTemplaterTrigger(async () => {
-						await this.executeNocoDBCommand(
-							runConfig,
-							iotoUpdate,
-							filterRecordsByDate,
-							apiKey,
-							forceEnSyncFields,
-						);
-					});
-				} catch (error) {
-					new Notice(error.message);
-				} finally {
-					if (reloadOB) {
-						setTimeout(async () => {
-							if (id === "get-setting-plugin") {
-								await this.enableIotoSettingsPlugin();
-							}
-							this.app.commands.executeCommandById("app:reload");
-						}, 1000);
-						return;
+				await this.runSingleUpdateWithProgress({
+					name,
+					run: (progressOptions) =>
+						this.withDisabledTemplaterTrigger(async () => {
+							await this.executeNocoDBCommand(
+								runConfig,
+								iotoUpdate,
+								filterRecordsByDate,
+								apiKey,
+								forceEnSyncFields,
+								progressOptions,
+							);
+						}),
+				});
+
+				// reloadOB 命令走面板倒计时：结论先留在面板上，再 3 秒重载。
+				if (reloadOB) {
+					const reload = async () => {
+						if (id === "get-setting-plugin") {
+							await this.enableIotoSettingsPlugin();
+						}
+						this.app.commands.executeCommandById("app:reload");
+					};
+					if (this.progressPanel) {
+						this.progressPanel.requestReload(reload);
+					} else {
+						await reload();
 					}
 				}
 			},
@@ -760,24 +852,44 @@ export class CommandService {
 		return results;
 	}
 
+	/**
+	 * 通道唯一计算点：一键命令 / 一键部署 / 辅助插件更新都走这里，
+	 * 避免多处各写一遍选版口径。显式传入的 channel 优先（自身更新强制 stable）。
+	 */
+	private getUpdateChannel(): UpdateChannel {
+		return isPreReleaseChannel(this.settings) ? "prerelease" : "stable";
+	}
+
 	/** 按下载源把一条注册项交给 GitHub / Gitee 服务。 */
 	private async installEntry(
 		entry: IOTOPluginEntry,
-		options: { autoReload?: boolean; silent?: boolean } = {},
+		options: InstallPluginOptions = {},
 	): Promise<InstallPluginResult> {
 		const source = this.settings.pluginDownloadSource || "gitee";
 		const repoUrl =
 			source === "github" ? entry.githubUrl : entry.giteeUrl;
+		const installOptions: InstallPluginOptions = {
+			...options,
+			channel: options.channel ?? this.getUpdateChannel(),
+		};
 		if (source === "github") {
-			return GithubService.installPluginFrom(this.app, repoUrl, options);
+			return GithubService.installPluginFrom(
+				this.app,
+				repoUrl,
+				installOptions,
+			);
 		}
-		return GiteeService.installPluginFrom(this.app, repoUrl, options);
+		return GiteeService.installPluginFrom(
+			this.app,
+			repoUrl,
+			installOptions,
+		);
 	}
 
 	/**
 	 * 阶段 3 的单个辅助插件：
 	 * - 未安装 → 跳过（不下载、不新建目录）；
-	 * - SSG 白名单外 → 跳过；
+	 * - 当前 viewID 下不可见（SSG 仅同步版 / MDB 仅非同步版）→ 跳过；
 	 * - 否则静音更新，结果由返回值上报。
 	 */
 	async updateAuxPluginByKey(key: string): Promise<InstallPluginResult> {
@@ -787,8 +899,8 @@ export class CommandService {
 		}
 
 		if (
-			entry.requireViewID &&
-			!isSSGViewIDAllowed(
+			!isPluginVisible(
+				entry,
 				this.plugin.settings.updateIDs.iotoSettingPlugin?.viewID,
 			)
 		) {
@@ -853,23 +965,27 @@ export class CommandService {
 			source === "github"
 				? "https://github.com/shawndotty/ioto-update"
 				: "https://gitee.com/johnnylearns/ioto-update";
-		if (source === "github") {
-			return GithubService.installPluginFrom(this.app, repoUrl, {
-				autoReload: false,
-				silent: true,
-			});
-		}
-		return GiteeService.installPluginFrom(this.app, repoUrl, {
+		// 决策基线 #5：ioto-update 自身不做预发布通道，强制 stable；
+		// 辅助插件的通道统一由 installEntry 计算，二者口径在这里汇合。
+		const options: InstallPluginOptions = {
 			autoReload: false,
 			silent: true,
-		});
+			channel: "stable",
+		};
+		if (source === "github") {
+			return GithubService.installPluginFrom(this.app, repoUrl, options);
+		}
+		return GiteeService.installPluginFrom(this.app, repoUrl, options);
 	}
 
 	/**
 	 * 进度面板工厂。单测里覆写成 `() => null` 即可完全脱离 DOM。
 	 */
 	createProgressPanel(title?: string): FullUpdateProgressPanel | null {
-		return new FullUpdateProgressPanel(title);
+		const panel = new FullUpdateProgressPanel(title, () => {
+			if (this.progressPanel === panel) this.progressPanel = null;
+		});
+		return panel;
 	}
 
 	destroyProgressPanel() {
@@ -877,6 +993,86 @@ export class CommandService {
 			this.progressPanel.destroy();
 			this.progressPanel = null;
 		}
+	}
+
+	/**
+	 * 带面板执行一条「从 Airtable 取记录写文件」的单命令。
+	 *
+	 * 复用一键更新的进度面板与 FullUpdateEvent 契约，但不走编排器：
+	 * 单命令只有一个单位（total = 1），文件级进度填小数只推进度条。
+	 * `name` 是已经翻译好的命令名（调用方传入 t(...) 的结果）。
+	 */
+	private async runSingleUpdateWithProgress(config: {
+		name: string;
+		run: (options: NocoDBSyncOptions) => Promise<void>;
+	}): Promise<void> {
+		if (this.progressPanel !== null) {
+			// 已有面板（一键更新/部署或另一条单命令）时拒绝，避免单字段被互相覆盖。
+			// 用户关闭面板后宿主会清掉引用，下次命令即可正常执行。
+			new Notice(t("Updating, plese wait for a moment"));
+			return;
+		}
+		this.destroyProgressPanel();
+		const panel = this.createProgressPanel(config.name);
+		this.progressPanel = panel;
+		const total = 1;
+		const label = config.name;
+
+		// 面板异常绝不能打断更新（同一键 try/catch 照抄 full-update-service）
+		const emit = (event: FullUpdateEvent) => {
+			try {
+				panel?.handle(event);
+			} catch (e) {
+				console.error("Full update progress panel error:", e);
+			}
+		};
+
+		emit({ type: "stage-start", stage: "single-command", total });
+
+		let result: StageResult;
+		let wroteAnything = false;
+		let failed = 0;
+		try {
+			await config.run({
+				quiet: true,
+				onProgress: (done, all) => {
+					emit({ type: "single-progress", done, total: all, label });
+				},
+			});
+			wroteAnything = true;
+			result = {
+				stage: "single-command",
+				status: "done",
+				items: [{ label, status: "updated" }],
+			};
+		} catch (error) {
+			failed = 1;
+			result = {
+				stage: "single-command",
+				status: "failed",
+				items: [
+					{
+						label,
+						status: "failed",
+						detail:
+							error instanceof Error ? error.message : String(error),
+					},
+				],
+			};
+		}
+
+		emit({ type: "stage-end", stage: "single-command", done: 1, result });
+		emit({
+			type: "finished",
+			summary: {
+				total,
+				done: 1,
+				wroteAnything,
+				migratedIds: [],
+				failed,
+				stages: [result],
+			},
+		});
 	}
 
 	/**

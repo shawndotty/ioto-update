@@ -1,6 +1,6 @@
 {
 	"name": "ioto-upate",
-	"version": "2.8.0",
+	"version": "2.8.7",
 	"description": "This is a plugin for installing and updating IOTO Framework",
 	"main": "main.js",
 	"scripts": {
@@ -15,7 +15,7 @@
 		"version": "node version-bump.mjs && git add manifest.json versions.json"
 	},
 	"keywords": [],
-	"author": "",
+	"author": "Johnny Learns",
 	"license": "MIT",
 	"devDependencies": {
 		"@types/node": "^16.11.6",

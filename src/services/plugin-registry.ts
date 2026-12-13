@@ -10,6 +10,9 @@ import type en from "../lang/locale/en";
 
 type LangKey = keyof typeof en;
 
+/** 插件可见性：sync-only = 仅同步版可见，non-sync-only = 仅非同步版可见。 */
+export type PluginVisibility = "sync-only" | "non-sync-only";
+
 export interface IOTOPluginEntry {
 	/** 唯一标识，用于在列表中区分插件 */
 	key: string;
@@ -21,8 +24,8 @@ export interface IOTOPluginEntry {
 	githubUrl: string;
 	/** Gitee 仓库地址 */
 	giteeUrl: string;
-	/** 是否需要 viewID 白名单鉴权（目前仅同步脚本生成器需要） */
-	requireViewID?: boolean;
+	/** 可见性门禁；缺省 = 始终可见 */
+	visibility?: PluginVisibility;
 }
 
 /**
@@ -64,7 +67,7 @@ export const IOTO_PLUGINS: IOTOPluginEntry[] = [
 		descKey: "Sync Scripts Generator.desc",
 		githubUrl: "https://github.com/shawndotty/sync-script-generator",
 		giteeUrl: "https://gitee.com/johnnylearns/sync-script-generator",
-		requireViewID: true,
+		visibility: "sync-only",
 	},
 	{
 		key: "ioto-dashboard",
@@ -121,6 +124,7 @@ export const IOTO_PLUGINS: IOTOPluginEntry[] = [
 		descKey: "Sync with MDB.desc",
 		githubUrl: "https://github.com/shawndotty/ob-sync-with-mdb",
 		giteeUrl: "https://gitee.com/johnnylearns/ob-sync-with-mdb",
+		visibility: "non-sync-only",
 	},
 ];
 
@@ -131,4 +135,15 @@ export const IOTO_PLUGINS: IOTOPluginEntry[] = [
 export function isSSGViewIDAllowed(viewID?: string): boolean {
 	if (!viewID) return false;
 	return SSG_VIEW_ID_WHITELIST.includes(viewID);
+}
+
+/**
+ * 判断一个插件条目在当前 viewID 下是否可见。
+ * 白名单命中 = 同步版；空 viewID 视为非同步版（fail-open，不误伤功能）。
+ */
+export function isPluginVisible(entry: IOTOPluginEntry, viewID?: string): boolean {
+	const sync = isSSGViewIDAllowed(viewID);
+	if (entry.visibility === "sync-only") return sync;
+	if (entry.visibility === "non-sync-only") return !sync;
+	return true;
 }

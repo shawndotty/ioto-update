@@ -16,11 +16,12 @@ function createApp(plugins = {}) {
 	return { vault: { configDir: '.obsidian' }, plugins: { plugins } };
 }
 
-test('默认设置包含一键部署需要的全部 updateIDs（含 skills）', () => {
+test('默认设置包含一键部署需要的全部 updateIDs（含 skills 与 obps）', () => {
 	assert.deepEqual(Object.keys(DEFAULT_SETTINGS.updateIDs).sort(), [
 		'iotoCore',
 		'iotoCssSnippets',
 		'iotoHelpDocs',
+		'iotoOBPS',
 		'iotoSettingPlugin',
 		'iotoSkills',
 		'myIotoFull',

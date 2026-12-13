@@ -18,17 +18,20 @@ export class ObsidianSyncer {
 		sourceTable: NocoDBTable,
 		iotoUpdate: boolean = true,
 		updateAPIKeyIsValid: boolean = false,
-		filterRecordsByDate: boolean = false
+		filterRecordsByDate: boolean = false,
+		quiet: boolean = false
 	): Promise<string | undefined> {
 		if (iotoUpdate) {
 			if (!updateAPIKeyIsValid) {
-				new Notice(
-					this.buildFragment(
-						t("Your API Key was expired. Please get a new one."),
-						"#ff0000"
-					),
-					4000
-				);
+				if (!quiet) {
+					new Notice(
+						this.buildFragment(
+							t("Your API Key was expired. Please get a new one."),
+							"#ff0000"
+						),
+						4000
+					);
+				}
 				return;
 			}
 		}

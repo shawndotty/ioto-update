@@ -1,10 +1,10 @@
 {
 	"id": "ioto-update",
 	"name": "IOTO Update",
-	"version": "2.8.0",
+	"version": "2.8.7",
 	"minAppVersion": "0.15.0",
 	"description": "Plugin for IOTO Update",
-	"author": "Johnny",
+	"author": "Johnny Learns",
 	"authorUrl": "https://github.com/shawndotty/ioto-update",
 	"fundingUrl": "https://space.bilibili.com/432408734",
 	"isDesktopOnly": false

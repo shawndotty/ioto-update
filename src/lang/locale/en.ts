@@ -174,6 +174,9 @@ export default {
 	GitHub: "GitHub",
 	Gitee: "Gitee",
 	"Update Skills": "Update Skills",
+	"Download IOTO Recommended Themes And Plugins":
+		"Download IOTO Recommended Themes And Plugins",
+	"IOTO OBPS IDs not configured": "IOTO OBPS IDs not configured",
 	TRAE: "TRAE",
 	Workbuddy: "Workbuddy",
 	DSH: "DeepSeek Harness",
@@ -246,6 +249,7 @@ export default {
 	"Updating Framework Setting Plugin": "Updating framework setting plugin",
 	"Updating Auxiliary Plugins": "Updating auxiliary plugins",
 	"Updating IOTO Update": "Updating IOTO Update",
+	"Updating Single Command": "Updating",
 	Skipped: "Skipped",
 	"Plugin updated": "Updated",
 	"Up to date": "Up to date",
@@ -255,4 +259,15 @@ export default {
 	"Reload Now": "Reload now",
 	"Reloading in": "Reloading in",
 	"Migrated plugin id": "Migrated plugin id",
+	"Pre-release rate limit fallback":
+		"GitHub API rate limit reached; falling back to the stable release.",
+	"Gitee version check failed":
+		"Gitee API is rate-limited or unavailable; cannot confirm the online version, and the old version number was not used.",
+	"Attachment download skipped: ": "Attachment download skipped: ",
+	"Attachment missing in field: ": "Attachment missing in field: ",
+	"Attachment parts incomplete, missing: ": "Attachment parts incomplete, missing: ",
+	"Attachment size or hash mismatch: ": "Attachment size or hash mismatch: ",
+	"Attachment restored: ": "Attachment restored: ",
+	"Attachment columns missing, skipped table: ": "Attachment columns missing, skipped table: ",
+	"Attachment fetch failed: ": "Attachment fetch failed: ",
 };

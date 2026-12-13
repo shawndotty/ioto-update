@@ -4,16 +4,22 @@ import { Utils } from "../utils";
 import {
 	InstallPluginOptions,
 	InstallPluginResult,
+	UpdateChannel,
 } from "./install-types";
 import { PluginService } from "./plugin-service";
 
 /** 单次网络请求超时：超过即判失败，避免 11 个插件串行时被一个卡死的请求拖住。 */
 const REQUEST_TIMEOUT_MS = 30 * 1000;
 
+/** 版本检测失败提示的最小间隔：10 秒内只提示一次，避免 11 插件循环刷屏。 */
+const FAILURE_NOTICE_TTL = 10 * 1000;
+
 export class GiteeService {
 	/**
 	 * 远程 manifest 信息的内存缓存，避免频繁请求 Gitee API。
-	 * key 为 repoUrl，value 为 { data, timestamp }。
+	 * key 为 `${repoUrl}|${channel}`（通道必须隔离，否则先查正式版再查预发布会拿到错版本），
+	 * value 为 { data, timestamp }。
+	 * 只缓存 API / HTML 成功拿到的 manifest；失败路径不写缓存，避免旧值固化 10 分钟。
 	 */
 	private static manifestCache = new Map<
 		string,
@@ -27,14 +33,48 @@ export class GiteeService {
 	private static readonly CACHE_TTL = 10 * 60 * 1000;
 
 	/**
-	 * 清除指定仓库的 manifest 缓存；若不传 repoUrl 则清除全部。
+	 * API 成功时回填的 tag → 是否预发布映射，保留给 API 成功路径做二次校验。
+	 * HTML fallback 已改为直接读 Gitee 官方 pre-version / latest-version 标记，
+	 * 不再依赖本 Map（见 getLatestReleaseTagFromPage）；key 带 `owner/repo|`
+	 * 前缀，避免不同仓库的同名 tag 互相污染。
+	 */
+	private static tagPrereleaseMap = new Map<string, boolean>();
+
+	/** 上一次版本检测失败提示的时间，用于 10 秒去重。 */
+	private static lastFailureNoticeAt = 0;
+
+	/**
+	 * 清除指定仓库的 manifest 缓存与派生状态（两个通道都清）；
+	 * 若不传 repoUrl 则清除全部。手动刷新时调用，确保下一轮检测拿到的是当前真相。
 	 */
 	static clearManifestCache(repoUrl?: string) {
 		if (repoUrl) {
-			this.manifestCache.delete(repoUrl);
+			this.manifestCache.delete(`${repoUrl}|stable`);
+			this.manifestCache.delete(`${repoUrl}|prerelease`);
+			const repoInfo = this.parseRepoUrl(repoUrl);
+			if (repoInfo) {
+				const prefix = `${repoInfo.owner}/${repoInfo.repo}|`;
+				for (const key of this.tagPrereleaseMap.keys()) {
+					if (key.startsWith(prefix)) this.tagPrereleaseMap.delete(key);
+				}
+			}
 		} else {
 			this.manifestCache.clear();
+			this.tagPrereleaseMap.clear();
 		}
+		this.lastFailureNoticeAt = 0;
+	}
+
+	private static tagKey(owner: string, repo: string, tag: string): string {
+		return `${owner}/${repo}|${tag}`;
+	}
+
+	/** Gitee 检测失败时给一次可见提示（10 秒去重，避免循环刷屏）。 */
+	private static notifyVersionCheckFailed(): void {
+		const now = Date.now();
+		if (now - this.lastFailureNoticeAt < FAILURE_NOTICE_TTL) return;
+		this.lastFailureNoticeAt = now;
+		new Notice(t("Gitee version check failed"));
 	}
 
 	/**
@@ -49,7 +89,7 @@ export class GiteeService {
 		repoUrl: string,
 		options: InstallPluginOptions = {},
 	): Promise<InstallPluginResult> {
-		const { autoReload = true, silent = false } = options;
+		const { autoReload = true, silent = false, channel = "stable" } = options;
 		let notice: Notice | null = null;
 		const notify = (message: string, timeout?: number) => {
 			if (!silent) new Notice(message, timeout);
@@ -70,9 +110,13 @@ export class GiteeService {
 			}
 
 			// 获取插件 release 文件（manifest.json / main.js / styles.css），
-			// 内部会先尝试 Gitee API，失败时降级到 releases 页面抓取 tag 后直接下载，
+			// 内部按通道从 release 列表选版，失败时降级到 releases 页面抓取 tag 后直接下载，
 			// 与 getLatestPluginManifest 的限流降级策略保持一致。
-			const files = await this.fetchPluginReleaseFiles(owner, repo);
+			const files = await this.fetchPluginReleaseFiles(
+				owner,
+				repo,
+				channel,
+			);
 			if (!files || !files.manifestContent || !files.mainJsContent) {
 				if (notice) notice.hide();
 				notify(t("No release found for this repository"));
@@ -246,6 +290,7 @@ export class GiteeService {
 	private static async fetchPluginReleaseFiles(
 		owner: string,
 		repo: string,
+		channel: UpdateChannel = "stable",
 	): Promise<{
 		manifestContent: string;
 		mainJsContent: string;
@@ -253,7 +298,7 @@ export class GiteeService {
 	} | null> {
 		// 方案 1：Gitee API（成功则直接返回；失败/限流/无 release 则降级）
 		try {
-			const release = await this.getLatestRelease(owner, repo);
+			const release = await this.getLatestRelease(owner, repo, channel);
 			if (release) {
 				const assets = await this.getReleaseAssets(
 					owner,
@@ -310,7 +355,7 @@ export class GiteeService {
 		// 方案 2：API 失败（限流/无 release）时，抓取 releases 页面获取最新 tag，
 		// 然后直接从 release 下载文件
 		try {
-			const tag = await this.getLatestReleaseTagFromPage(owner, repo);
+			const tag = await this.getLatestReleaseTagFromPage(owner, repo, channel);
 			if (!tag) return null;
 
 			const baseUrl = `https://gitee.com/${owner}/${repo}/releases/download/${tag}`;
@@ -345,9 +390,11 @@ export class GiteeService {
 
 	static async getLatestPluginManifest(
 		repoUrl: string,
+		channel: UpdateChannel = "stable",
 	): Promise<{ id: string; name: string; version: string } | null> {
+		const cacheKey = `${repoUrl}|${channel}`;
 		// 优先读取缓存，未过期则直接返回
-		const cached = this.manifestCache.get(repoUrl);
+		const cached = this.manifestCache.get(cacheKey);
 		if (cached && Date.now() - cached.timestamp < this.CACHE_TTL) {
 			return cached.data;
 		}
@@ -357,12 +404,16 @@ export class GiteeService {
 			if (!repoInfo) return null;
 
 			let manifestContent: string | null = null;
+			// 只有 API 成功拿到的 manifest 才写缓存；HTML fallback 结果每次重新检测，
+			// 避免限流期的临时错值被固化 10 分钟。
+			let fromApi = false;
 
 			// 方案 1：优先尝试 Gitee API 获取最新 release 的 manifest
 			try {
 				const release = await this.getLatestRelease(
 					repoInfo.owner,
 					repoInfo.repo,
+					channel,
 				);
 				if (release) {
 					const assets = await this.getReleaseAssets(
@@ -380,9 +431,12 @@ export class GiteeService {
 							repoInfo.repo,
 							release,
 						);
+						fromApi = Boolean(manifestContent);
 					}
 				}
 			} catch (apiErr) {
+				// API 失败先不提示：HTML fallback 很可能仍然成功，
+				// 只在两路都拿不到 manifest 时统一提示（见下方）。
 				console.warn(
 					"Gitee API failed, trying releases page fallback:",
 					apiErr,
@@ -390,11 +444,14 @@ export class GiteeService {
 			}
 
 			// 方案 2：API 失败（如限流）时，抓取 releases 页面获取最新 tag，
-			// 再从该 release 下载 manifest.json，确保拿到的是真正发布的版本
+			// 再从该 release 下载 manifest.json，确保拿到的是真正发布的版本。
+			// Gitee releases 页带官方中文标记（pre-version / latest-version），
+			// 通道判据由 HTML 自足完成，不依赖 API 回填的 tagPrereleaseMap。
 			if (!manifestContent) {
 				const tag = await this.getLatestReleaseTagFromPage(
 					repoInfo.owner,
 					repoInfo.repo,
+					channel,
 				);
 				if (tag) {
 					const releaseUrl = `https://gitee.com/${repoInfo.owner}/${repoInfo.repo}/releases/download/${tag}/manifest.json`;
@@ -402,13 +459,12 @@ export class GiteeService {
 				}
 			}
 
-			// 方案 3：以上均失败时，最后 fallback 到 master 分支的 raw manifest.json
+			// master 分支不再参与版本检测：API 与 releases 页面都失败时，
+			// 明确提示并 fail-closed，不给用户一个看似合理但实则滞后的旧版本号。
 			if (!manifestContent) {
-				const rawUrl = `https://gitee.com/${repoInfo.owner}/${repoInfo.repo}/raw/master/manifest.json`;
-				manifestContent = await this.downloadRawText(rawUrl);
+				this.notifyVersionCheckFailed();
+				return null;
 			}
-
-			if (!manifestContent) return null;
 			const manifest = JSON.parse(manifestContent);
 			if (!manifest || !manifest.id) return null;
 
@@ -417,11 +473,12 @@ export class GiteeService {
 				name: manifest.name || manifest.id,
 				version: manifest.version,
 			};
-			// 写入缓存
-			this.manifestCache.set(repoUrl, {
-				data: result,
-				timestamp: Date.now(),
-			});
+			if (fromApi) {
+				this.manifestCache.set(cacheKey, {
+					data: result,
+					timestamp: Date.now(),
+				});
+			}
 			return result;
 		} catch (error) {
 			console.error("Failed to fetch latest plugin manifest:", error);
@@ -430,31 +487,123 @@ export class GiteeService {
 	}
 
 	/**
-	 * 抓取 Gitee releases 页面 HTML，解析出最新 release 的 tag。
-	 * Gitee 不提供类似 GitHub 的 releases/latest/download 重定向链接，
-	 * 此方法作为 API 限流时的替代方案，避免直接使用 master 分支（可能不是发布版本）。
+	 * 抓取 Gitee releases 页面 HTML，按通道解析出合适的 tag（2026-11-26 实测）。
+	 *
+	 * Gitee 用中文标记通道，而不是 `prerelease`：sidebar 的
+	 * `<a class='releases-sidebar-item' data-tag='v2.8.7' …>` 内含
+	 * `<span class='ui label pre-version'>预览版本</span>` 或
+	 * `<span class='ui label latest-version'>最新版</span>`；时间线区
+	 * `<div class='release-tag-item' data-tag='…'>` 带同样标记，但不强制依赖。
+	 *
+	 * - 预发布通道：优先最高预览版，无预览版时降级到最高正式版（text-popup 形态）；
+	 * - 正式通道：只取 `latest-version`，排除全部 `pre-version`；
+	 * - 选中后下载 manifest 复核，避免选到信息不完整的 release；
+	 * - Gitee 改版导致标记解析为空时退回旧 `releases/download/{tag}/` 正则，
+	 *   此时不带通道信息，按 fail-closed 处理，不猜测、不回退 master。
 	 */
 	private static async getLatestReleaseTagFromPage(
 		owner: string,
 		repo: string,
+		channel: UpdateChannel = "stable",
 	): Promise<string | null> {
 		try {
 			const url = `https://gitee.com/${owner}/${repo}/releases`;
 			const html = await this.downloadRawText(url);
 			if (!html) return null;
-			// releases 页面中第一个 releases/download/{tag}/ 即为最新版本
-			const match = html.match(/releases\/download\/([^\/"'<>\s]+)\//);
-			return match ? match[1] : null;
+
+			let releases = this.parseReleaseTagsFromPage(html);
+			if (releases.length === 0) {
+				// Gitee 改版兜底：旧正则只拿得到 tag，无通道标记 → fail-closed。
+				const seen = new Set<string>();
+				for (const match of html.matchAll(
+					/releases\/download\/([^\/"'<>\s]+)\//g,
+				)) {
+					const tag = match[1];
+					if (seen.has(tag)) continue;
+					seen.add(tag);
+					releases.push({ tag, isPrerelease: undefined });
+				}
+			}
+			if (releases.length === 0) return null;
+
+			// 剥离 v 前缀后按语义化版本降序，不依赖页面出现顺序。
+			releases.sort((a, b) =>
+				Utils.compareVersions(
+					b.tag.replace(/^v/i, ""),
+					a.tag.replace(/^v/i, ""),
+				),
+			);
+
+			let candidates: Array<{
+				tag: string;
+				isPrerelease: boolean | undefined;
+			}>;
+			const stable = releases.filter((r) => r.isPrerelease === false);
+			if (channel === "prerelease") {
+				const pre = releases.filter((r) => r.isPrerelease === true);
+				// 版本单调性：预发布不低于正式版才用，否则降级到正式版避免降级安装
+				// （对齐 GitHub 通道同口径，见 Plan §〇 #8）。
+				const monotonicPre =
+					pre.length > 0 &&
+					stable.length > 0 &&
+					Utils.compareVersions(
+						pre[0].tag.replace(/^v/i, ""),
+						stable[0].tag.replace(/^v/i, ""),
+					) < 0
+						? []
+						: pre;
+				candidates = monotonicPre.length > 0 ? monotonicPre : stable;
+			} else {
+				candidates = stable;
+			}
+
+			// 首个候选的 manifest 复核失败时，按降序继续尝试下一个。
+			for (const candidate of candidates) {
+				const manifestUrl = `https://gitee.com/${owner}/${repo}/releases/download/${candidate.tag}/manifest.json`;
+				if (await this.downloadRawText(manifestUrl)) return candidate.tag;
+			}
+			return null;
 		} catch (e) {
 			console.error("Failed to parse Gitee releases page:", e);
 			return null;
 		}
 	}
 
+	/**
+	 * 从 releases 页 HTML 静态解析所有 tag 与通道标记（2026-11-26 三仓库实测通用）。
+	 * 按属性片段匹配，对 class / data-tag 的书写顺序不敏感；无标记时为 undefined，
+	 * 由调用方按 fail-closed 处理，避免把未知 tag 当正式版。
+	 */
+	private static parseReleaseTagsFromPage(
+		html: string,
+	): Array<{ tag: string; isPrerelease: boolean | undefined }> {
+		const releases: Array<{
+			tag: string;
+			isPrerelease: boolean | undefined;
+		}> = [];
+		const seen = new Set<string>();
+		for (const match of html.matchAll(
+			/<a\b([^>]*releases-sidebar-item[^>]*)>([\s\S]*?)<\/a>/g,
+		)) {
+			const tagMatch = match[1].match(/data-tag=['"]([^'"]+)['"]/);
+			if (!tagMatch) continue;
+			const tag = tagMatch[1];
+			if (seen.has(tag)) continue;
+			seen.add(tag);
+			const body = match[2];
+			let isPrerelease: boolean | undefined;
+			if (/ui label pre-version/.test(body)) isPrerelease = true;
+			else if (/ui label latest-version/.test(body)) isPrerelease = false;
+			releases.push({ tag, isPrerelease });
+		}
+		return releases;
+	}
+
 	static async getLatestPluginVersion(
 		repoUrl: string,
+		channel: UpdateChannel = "stable",
 	): Promise<string | null> {
-		const manifest = await this.getLatestPluginManifest(repoUrl);
+		const manifest = await this.getLatestPluginManifest(repoUrl, channel);
 		return manifest ? manifest.version : null;
 	}
 
@@ -474,11 +623,23 @@ export class GiteeService {
 		return null;
 	}
 
+	/**
+	 * 按通道选 release：
+	 * - prerelease：只取 prerelease === true；
+	 * - stable：显式排除 prerelease（Gitee `/releases/latest` 会把预发布当最新，
+	 *   直接用会让正式用户也被装到预发布）。
+	 * API 返回单个对象（旧桩/边界）时按同一判据放行。
+	 */
 	private static async getLatestRelease(
 		owner: string,
 		repo: string,
+		channel: UpdateChannel = "stable",
 	): Promise<any> {
-		const url = `https://gitee.com/api/v5/repos/${owner}/${repo}/releases/latest`;
+		// Gitee 的 /releases 默认按创建时间「升序」返回（最旧在前），
+		// 不带 direction=desc 时 per_page=20 只会拿到最旧 20 条，
+		// 最新预发布/正式版根本不在其中：预发布用户取不到预发布，
+		// 正式用户反而会被装到最旧的非预发布版本。必须显式降序。
+		const url = `https://gitee.com/api/v5/repos/${owner}/${repo}/releases?per_page=20&direction=desc`;
 		try {
 			const response = await this.request({
 				url,
@@ -487,9 +648,42 @@ export class GiteeService {
 					Accept: "application/json",
 				},
 			});
-			if (response.status === 200) {
-				return response.json;
+			if (response.status === 403) {
+				// 403 不在此处提示：等 HTML fallback 最终失败再统一提示。
+				return null;
 			}
+			if (response.status !== 200) return null;
+			const data = response.json;
+
+			// API 成功时顺手记录全部 tag 的预发布标记，供 API 成功路径二次校验；
+			// HTML fallback 不依赖此 Map（它直接读 Gitee 官方中文标记）。
+			// 403 等失败路径不写，避免用不确定的旧标记误导。
+			const releases = Array.isArray(data) ? data : data ? [data] : [];
+
+			for (const release of releases) {
+				if (release?.tag_name) {
+					this.tagPrereleaseMap.set(
+						this.tagKey(owner, repo, release.tag_name),
+						release.prerelease === true,
+					);
+				}
+			}
+
+			const matches = (release: any) =>
+				channel === "prerelease"
+					? release?.prerelease === true
+					: release?.prerelease !== true;
+			if (!Array.isArray(data)) {
+				return matches(data) ? data : null;
+			}
+			const candidates = data.filter(matches);
+			candidates.sort((a: any, b: any) => {
+				const ta = Date.parse(a.created_at || "") || 0;
+				const tb = Date.parse(b.created_at || "") || 0;
+				if (ta !== tb) return tb - ta;
+				return (b.id || 0) - (a.id || 0);
+			});
+			return candidates[0] ?? null;
 		} catch (e) {
 			console.error("Error fetching Gitee release:", e);
 		}

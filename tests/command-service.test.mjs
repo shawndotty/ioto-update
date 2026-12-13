@@ -16,6 +16,8 @@ import {
 	DEFAULT_SETTINGS,
 } from '../src/models/default-settings.ts';
 import { CommandService } from '../src/services/command-service.ts';
+import { AIPlatformSuggester } from '../src/suggesters/ai-platform-suggester.ts';
+import { ObsidianSyncer } from '../src/services/db-syncer/ob-syncer.ts';
 import { GithubService } from '../src/services/github-service.ts';
 import { GiteeService } from '../src/services/gitee-service.ts';
 import { notices } from './stubs/obsidian.mjs';
@@ -144,13 +146,13 @@ function createService(settingsOverrides = {}, options = {}) {
 	// 让既有的 reloads 断言仍指向「是否请求过重载」这一语义。
 	const panelEvents = [];
 	const reloadRequests = [];
-	service.createProgressPanel = () => ({
+	service.createProgressPanel = (title, onDestroy) => ({
 		handle: (event) => panelEvents.push(event),
 		requestReload: (onReload) => {
 			reloadRequests.push(onReload);
 			onReload();
 		},
-		destroy: () => {},
+		destroy: () => onDestroy?.(),
 	});
 	return {
 		service,
@@ -212,6 +214,7 @@ test('授权通过时注册 5 个数据源命令 + 一键部署 + 安装类命�
 			'run-all-updates',
 			'full-update-ioto',
 			'get-skills',
+			'download-ioto-obps',
 			'update-user-permissions',
 			'install-itg-from-github',
 			'install-ioto-dashboard-from-github',
@@ -249,6 +252,38 @@ test('同步脚本生成器的安装命令受 iotoSettingPlugin.viewID 白名单
 	assert.equal(
 		allowed.commands.some((command) => command.id === 'install-ssg-from-github'),
 		true,
+	);
+});
+
+test('OB Sync With MDB 的安装命令仅在非同步版注册', () => {
+	const sync = createService({
+		updateIDs: {
+			...SETTINGS.updateIDs,
+			iotoSettingPlugin: {
+				baseID: 'appSetting',
+				tableID: 'tblSetting',
+				viewID: 'viwZvtQy1GDWu00sA',
+			},
+		},
+	});
+	sync.service.registerCommands();
+	assert.equal(
+		sync.commands.some((command) => command.id === 'install-sync-with-mdb-from-github'),
+		false,
+		'同步版不应注册 MDB 安装命令',
+	);
+	assert.equal(
+		sync.commands.some((command) => command.id === 'install-ssg-from-github'),
+		true,
+		'同步版 SSG 命令应照常注册',
+	);
+
+	const nonSync = createService();
+	nonSync.service.registerCommands();
+	assert.equal(
+		nonSync.commands.some((command) => command.id === 'install-sync-with-mdb-from-github'),
+		true,
+		'非同步版仍应注册 MDB 安装命令',
 	);
 });
 
@@ -453,6 +488,8 @@ test('单命令连跑两次不会把上次的归一化选择粘到下一次', as
 
 	service.askMyIotoSubFolderMode = async () => 'unversioned';
 	await run();
+	// 面板保留结论；关掉它（等同点右上角 X）才允许下一条单命令执行。
+	service.destroyProgressPanel();
 	service.askMyIotoSubFolderMode = async () => 'versioned';
 	await run();
 
@@ -740,8 +777,8 @@ test('安装命令按 pluginDownloadSource 选择 GitHub / Gitee，并带上注�
 	]);
 });
 
-test('createNocoDBCommand 在同步抛错时用 Notice 展示错误信息', async () => {
-	const { service, commands } = createService();
+test('createNocoDBCommand 同步抛错时错误进面板明细、不再弹 Notice', async () => {
+	const { service, commands, panelEvents } = createService();
 	service.registerCommands();
 	service.executeNocoDBCommand = async () => {
 		throw new Error('network down');
@@ -749,7 +786,297 @@ test('createNocoDBCommand 在同步抛错时用 Notice 展示错误信息', asyn
 
 	notices.length = 0;
 	await commands.find((command) => command.id === 'get-core-files').callback();
-	assert.ok(notices.includes('network down'));
+	assert.deepEqual(notices, [], '单命令失败不该再弹 Notice');
+	const end = panelEvents.find(
+		(event) => event.type === 'stage-end' && event.stage === 'single-command',
+	);
+	assert.equal(end.result.status, 'failed');
+	assert.equal(end.result.items[0].detail, 'network down');
+	const finished = panelEvents.find((event) => event.type === 'finished');
+	assert.equal(finished.summary.failed, 1);
+	assert.equal(finished.summary.wroteAnything, false);
+});
+
+test('单命令发出完整事件序列并透传 quiet / onProgress', async () => {
+	const { service, commands, panelEvents } = createService();
+	service.registerCommands();
+	let seenOptions;
+	service.executeNocoDBCommand = async (...args) => {
+		seenOptions = args[args.length - 1];
+		seenOptions?.onProgress?.(1, 2);
+		seenOptions?.onProgress?.(2, 2);
+	};
+
+	notices.length = 0;
+	await commands.find((command) => command.id === 'get-core-files').callback();
+
+	assert.deepEqual(notices, [], '单命令不该再弹 Notice');
+	assert.equal(seenOptions.quiet, true, 'quiet 必须透传给 NocoDBSync');
+	assert.equal(typeof seenOptions.onProgress, 'function');
+	assert.deepEqual(
+		panelEvents.map((event) => event.type),
+		['stage-start', 'single-progress', 'single-progress', 'stage-end', 'finished'],
+	);
+	const start = panelEvents[0];
+	assert.equal(start.stage, 'single-command');
+	assert.equal(start.total, 1);
+	const end = panelEvents.find((event) => event.type === 'stage-end');
+	const label = end.result.items[0].label;
+	assert.ok(label && label.length > 0, 'label 必须是已翻译的命令名，不能是 undefined');
+	for (const progress of panelEvents.filter((e) => e.type === 'single-progress')) {
+		assert.equal(progress.label, label);
+		assert.equal(progress.total, 2, '文件级进度用原始分母喂进度条');
+	}
+	assert.deepEqual(end.result.items, [{ label, status: 'updated' }]);
+	const finished = panelEvents.find((event) => event.type === 'finished');
+	assert.deepEqual(finished.summary.stages, [end.result]);
+	assert.equal(finished.summary.total, 1);
+	assert.equal(finished.summary.done, 1);
+	assert.deepEqual(finished.summary.migratedIds, []);
+});
+
+test('get-myioto 取消子目录选择时不建面板、零事件', async () => {
+	const { service, commands, panelEvents } = createService();
+	service.askMyIotoSubFolderMode = async () => null;
+	service.registerCommands();
+	let executed = false;
+	service.executeNocoDBCommand = async () => {
+		executed = true;
+	};
+
+	notices.length = 0;
+	await commands.find((command) => command.id === 'get-myioto').callback();
+
+	assert.equal(executed, false);
+	assert.deepEqual(panelEvents, [], '面板尚未创建，取消时不留空壳');
+	assert.ok(notices.some((n) => n.includes('cancelled') || n.includes('取消')));
+});
+
+/** 让平台选择弹窗在单测里立即回调，无需真实 DOM。 */
+function stubPlatformPick(option) {
+	const original = AIPlatformSuggester.prototype.open;
+	AIPlatformSuggester.prototype.open = function () {
+		this.onChooseItem?.(option, {});
+	};
+	return () => {
+		AIPlatformSuggester.prototype.open = original;
+	};
+}
+
+test('get-skills 取消平台选择时不建面板、零事件', async () => {
+	const restore = stubPlatformPick(null);
+	try {
+		const { service, commands, panelEvents } = createService();
+		service.registerCommands();
+		let executed = false;
+		service.executeNocoDBCommand = async () => {
+			executed = true;
+		};
+
+		notices.length = 0;
+		await commands.find((command) => command.id === 'get-skills').callback();
+
+		assert.equal(executed, false);
+		assert.deepEqual(panelEvents, [], '未选平台时不留空面板');
+		assert.ok(notices.some((n) => n.includes('platform') || n.includes('平台')));
+	} finally {
+		restore();
+	}
+});
+
+test('get-skills 选完平台后走面板，执行中/完成 Notice 已移除', async () => {
+	const restore = stubPlatformPick({ value: '.codebuddy' });
+	try {
+		const { service, commands, panelEvents } = createService();
+		service.registerCommands();
+		let seenOptions;
+		service.executeNocoDBCommand = async (...args) => {
+			seenOptions = args[args.length - 1];
+			seenOptions?.onProgress?.(1, 1);
+		};
+
+		notices.length = 0;
+		await commands.find((command) => command.id === 'get-skills').callback();
+
+		assert.deepEqual(notices, [], 'get-skills 不该再弹执行中/完成 Notice');
+		assert.equal(seenOptions.quiet, true);
+		assert.equal(typeof seenOptions.onProgress, 'function');
+		assert.deepEqual(
+			panelEvents.map((event) => event.type),
+			['stage-start', 'single-progress', 'stage-end', 'finished'],
+		);
+		const end = panelEvents.find((event) => event.type === 'stage-end');
+		assert.equal(end.result.status, 'done');
+		const label = end.result.items[0].label;
+		assert.ok(label && label.length > 0);
+		assert.equal(
+			panelEvents.find((event) => event.type === 'single-progress').label,
+			label,
+		);
+	} finally {
+		restore();
+	}
+});
+
+// ---------------------------------------------------------------------------
+// download-ioto-obps：IOTO 推荐主题与插件下载通道
+// ---------------------------------------------------------------------------
+
+const OBPS_SETTINGS = {
+	...SETTINGS,
+	updateIDs: {
+		...SETTINGS.updateIDs,
+		iotoOBPS: { baseID: 'appOBPS', tableID: 'tblOBPS', viewID: 'viwOBPS' },
+	},
+};
+
+test('download-ioto-obps 按 iotoOBPS 组装附件同步配置并在下载后走面板倒计时重载', async () => {
+	const { service, commands, reloadRequests } = createService(OBPS_SETTINGS);
+	service.registerCommands();
+	const command = commands.find((item) => item.id === 'download-ioto-obps');
+	assert.ok(command, 'download-ioto-obps 应出现在命令面板');
+	assert.match(command.name, /IOTO/);
+
+	let seen;
+	service.executeNocoDBCommand = async (...args) => {
+		seen = args;
+	};
+	await command.callback();
+
+	const [config, iotoUpdate, filterByDate, apiKey, forceEn, options] = seen;
+	assert.deepEqual(config, {
+		baseID: 'appOBPS',
+		tableID: 'tblOBPS',
+		viewID: 'viwOBPS',
+		targetFolderPath: '.obsidian',
+		attachmentSync: {
+			enabled: true,
+			attachmentField: 'Attachment',
+			skipDownload: false,
+		},
+	});
+	assert.deepEqual(
+		[iotoUpdate, filterByDate, apiKey, forceEn],
+		[true, false, VALID_API_KEY, false],
+	);
+	assert.equal(options.quiet, true);
+	assert.equal(reloadRequests.length, 1, '下载后必须交给面板倒计时重载');
+});
+
+test('download-ioto-obps 不进两个一键更新', async () => {
+	for (const id of ['run-all-updates', 'full-update-ioto']) {
+		const { service, commands } = createService(OBPS_SETTINGS, {
+			manifests: ALL_MANIFESTS,
+		});
+		service.registerCommands();
+		service.createProgressPanel = () => null;
+		const tables = [];
+		service.executeNocoDBCommand = async (config) => {
+			tables.push(config.viewID);
+		};
+		const stub = stubInstall(async () => ({ status: 'up-to-date' }));
+		try {
+			await commands.find((command) => command.id === id).callback();
+		} finally {
+			stub.restore();
+		}
+		assert.deepEqual(
+			tables,
+			['viwCore', 'viwHelp', 'viwMy', 'viwCss', 'viwSetting'],
+			`${id} 不应带 OBPS 通道`,
+		);
+	}
+});
+
+test('download-ioto-obps 缺 iotoOBPS 或三个 ID 皆空时早退', async () => {
+	const cases = [
+		createService(), // SETTINGS 无 iotoOBPS 字段
+		createService({
+			updateIDs: {
+				...SETTINGS.updateIDs,
+				iotoOBPS: { baseID: '', tableID: '', viewID: '' },
+			},
+		}),
+	];
+	for (const { service, commands, panelEvents } of cases) {
+		service.registerCommands();
+		let executed = false;
+		service.executeNocoDBCommand = async () => {
+			executed = true;
+		};
+		notices.length = 0;
+		await commands
+			.find((command) => command.id === 'download-ioto-obps')
+			.callback();
+		assert.equal(executed, false, '空 ID 不应触发取数');
+		assert.deepEqual(panelEvents, [], '空 ID 不应建面板');
+		assert.ok(notices.some((notice) => notice.includes('OBPS')));
+	}
+});
+
+test('get-css 走面板倒计时重载，不再用 1 秒 setTimeout', async () => {
+	const { service, commands, reloadRequests, reloads, panelEvents } =
+		createService();
+	service.registerCommands();
+	service.executeNocoDBCommand = async () => {};
+
+	await commands.find((command) => command.id === 'get-css').callback();
+
+	assert.equal(reloadRequests.length, 1, '重载必须交给面板倒计时');
+	assert.deepEqual(reloads, ['app:reload']);
+	assert.equal(panelEvents.find((e) => e.type === 'finished').summary.done, 1);
+});
+
+test('已有面板时拒绝新单命令，关闭面板后可再次执行', async () => {
+	const { service, commands, panelEvents } = createService();
+	service.registerCommands();
+	let runs = 0;
+	service.executeNocoDBCommand = async () => {
+		runs += 1;
+	};
+	const run = commands.find((command) => command.id === 'get-core-files').callback;
+
+	notices.length = 0;
+	await run();
+	await run();
+	assert.equal(runs, 1, '面板仍在时第二条命令应被拒绝');
+	assert.equal(
+		panelEvents.filter((e) => e.type === 'stage-start').length,
+		1,
+		'被拒绝的命令不应建新面板',
+	);
+	assert.ok(notices.some((n) => n.includes('wait') || n.includes('稍等')));
+
+	service.destroyProgressPanel();
+	await run();
+	assert.equal(runs, 2, '面板关闭后应恢复可执行');
+});
+
+test('executeNocoDBCommand 把 quiet 透传给 ObsidianSyncer（API Key 过期静音）', async () => {
+	const { service } = createService();
+	let seenQuiet;
+	const original = ObsidianSyncer.prototype.onlyFetchFromNocoDB;
+	ObsidianSyncer.prototype.onlyFetchFromNocoDB = async function (...args) {
+		seenQuiet = args[4];
+	};
+	try {
+		await service.executeNocoDBCommand(
+			{
+				baseID: 'a',
+				tableID: 't',
+				viewID: 'v',
+				targetFolderPath: 'x',
+			},
+			true,
+			false,
+			'token',
+			false,
+			{ quiet: true },
+		);
+	} finally {
+		ObsidianSyncer.prototype.onlyFetchFromNocoDB = original;
+	}
+	assert.equal(seenQuiet, true);
 });
 
 // ---------------------------------------------------------------------------
@@ -810,11 +1137,46 @@ test('未安装的辅助插件直接跳过，不进下载队列', async () => {
 			{
 				source: 'gitee',
 				url: 'https://gitee.com/johnnylearns/ob-sync-with-mdb',
-				options: { autoReload: false, silent: true },
+				options: { autoReload: false, silent: true, channel: 'stable' },
 			},
 		], '编排链路必须静音且不自动重载');
 	} finally {
 		stub.restore();
+	}
+});
+
+test('OB Sync With MDB 一键更新：同步版跳过、非同步版照常更新', async () => {
+	const manifests = {
+		'ob-sync-with-mdb': { id: 'ob-sync-with-mdb', version: '2.0.6' },
+	};
+	const syncViewIDs = {
+		...SETTINGS.updateIDs,
+		iotoSettingPlugin: {
+			baseID: 'appSetting',
+			tableID: 'tblSetting',
+			viewID: 'viwZvtQy1GDWu00sA',
+		},
+	};
+
+	const sync = createService({ updateIDs: syncViewIDs }, { manifests });
+	const syncStub = stubInstall(async () => ({ status: 'updated' }));
+	try {
+		const result = await sync.service.updateAuxPluginByKey('ob-sync-with-mdb');
+		assert.equal(result.status, 'skipped');
+		assert.equal(result.error, 'view-id');
+		assert.deepEqual(syncStub.calls, [], '同步版不该发任何下载请求');
+	} finally {
+		syncStub.restore();
+	}
+
+	const nonSync = createService({}, { manifests });
+	const nonSyncStub = stubInstall(async () => ({ status: 'updated' }));
+	try {
+		const result = await nonSync.service.updateAuxPluginByKey('ob-sync-with-mdb');
+		assert.equal(result.status, 'updated');
+		assert.equal(nonSyncStub.calls.length, 1, '非同步版仍应下载更新');
+	} finally {
+		nonSyncStub.restore();
 	}
 });
 
@@ -1122,4 +1484,30 @@ test('框架同步失败时不请求重载，但 finished 事件与 1/3 进度�
 	const finished = panelEvents.find((event) => event.type === 'finished');
 	assert.ok(finished, 'finished 事件仍发出');
 	assert.ok(finished.summary.failed >= 5, '框架失败计入 summary.failed');
+});
+
+test('一键部署 / 完整更新的框架阶段把 quiet:true 透传给同步入口', async () => {
+	const cases = ['run-all-updates', 'full-update-ioto'];
+	for (const commandId of cases) {
+		const { service, commands } = createService({}, { manifests: ALL_MANIFESTS });
+		service.registerCommands();
+		const captured = [];
+		// 只 spy 入参、不真正执行同步：第 6 个参数是 progressOptions。
+		service.executeNocoDBCommand = async (...args) => {
+			captured.push(args[5]);
+		};
+
+		const stub = stubInstall(async () => ({ status: 'up-to-date' }));
+		try {
+			await commands.find((command) => command.id === commandId).callback();
+		} finally {
+			stub.restore();
+		}
+
+		assert.ok(captured.length > 0, `${commandId} 框架阶段应调用同步入口`);
+		assert.ok(
+			captured.every((options) => options && options.quiet === true),
+			`${commandId} 必须把 quiet:true 透传给 NocoDBSync（附件链路依赖它静音）`,
+		);
+	}
 });

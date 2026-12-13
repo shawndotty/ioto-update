@@ -11,6 +11,7 @@ import en from '../src/lang/locale/en.ts';
 import {
 	IOTO_PLUGINS,
 	SSG_VIEW_ID_WHITELIST,
+	isPluginVisible,
 	isSSGViewIDAllowed,
 } from '../src/services/plugin-registry.ts';
 
@@ -42,11 +43,11 @@ test('每条注册项的 GitHub / Gitee 仓库地址与 key 对应', () => {
 	}
 });
 
-test('只有同步脚本生成器需要 viewID 白名单鉴权', () => {
-	const gated = IOTO_PLUGINS.filter((entry) => entry.requireViewID);
+test('有可见性门禁的条目为 SSG 与 OB Sync With MDB', () => {
+	const gated = IOTO_PLUGINS.filter((entry) => entry.visibility);
 	assert.deepEqual(
 		gated.map((entry) => entry.key),
-		['sync-script-generator'],
+		['sync-script-generator', 'ob-sync-with-mdb'],
 	);
 });
 
@@ -57,4 +58,28 @@ test('isSSGViewIDAllowed 只认白名单内的 viewID', () => {
 	assert.equal(isSSGViewIDAllowed('viwNotWhitelisted'), false);
 	assert.equal(isSSGViewIDAllowed(''), false);
 	assert.equal(isSSGViewIDAllowed(undefined), false);
+});
+
+const findEntry = (key) => IOTO_PLUGINS.find((entry) => entry.key === key);
+
+test('isPluginVisible：SSG 仅同步版可见', () => {
+	const ssg = findEntry('sync-script-generator');
+	assert.equal(isPluginVisible(ssg, SSG_VIEW_ID_WHITELIST[0]), true);
+	assert.equal(isPluginVisible(ssg, 'viwNotWhitelisted'), false);
+});
+
+test('isPluginVisible：OB Sync With MDB 仅非同步版可见', () => {
+	const mdb = findEntry('ob-sync-with-mdb');
+	assert.equal(isPluginVisible(mdb, SSG_VIEW_ID_WHITELIST[0]), false);
+	assert.equal(isPluginVisible(mdb, 'viwNotWhitelisted'), true);
+	// fail-open：空 / 未拉取 viewID 时照常显示，不误伤功能
+	assert.equal(isPluginVisible(mdb, ''), true);
+	assert.equal(isPluginVisible(mdb, undefined), true);
+});
+
+test('isPluginVisible：无门禁条目始终可见', () => {
+	const textPopup = findEntry('text-popup');
+	assert.equal(isPluginVisible(textPopup, SSG_VIEW_ID_WHITELIST[0]), true);
+	assert.equal(isPluginVisible(textPopup, 'viwNotWhitelisted'), true);
+	assert.equal(isPluginVisible(textPopup, undefined), true);
 });
