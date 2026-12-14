@@ -624,22 +624,58 @@ export class GiteeService {
 	}
 
 	/**
-	 * 按通道选 release：
-	 * - prerelease：只取 prerelease === true；
-	 * - stable：显式排除 prerelease（Gitee `/releases/latest` 会把预发布当最新，
-	 *   直接用会让正式用户也被装到预发布）。
-	 * API 返回单个对象（旧桩/边界）时按同一判据放行。
+	 * 选 release 的统一判据（按版本号而非发布时间）：
+	 * - stable：只取非预发布中版本号最高者；
+	 * - prerelease：取 max(最高预发布, 最高正式版)，版本相等时取预发布
+	 *   （对齐 GitHub 的 isPrereleaseNewEnough）。
+	 * 这样旧预览版仍存在时，更高版本号的正式版也能被内测用户拿到。
 	 */
+	private static pickReleaseForChannel(
+		releases: any[],
+		channel: UpdateChannel,
+	): any | null {
+		const versionKey = (r: any) =>
+			String(r?.tag_name ?? "").replace(/^v/i, "");
+		const byVersionDesc = (list: any[]) =>
+			list.slice().sort((a, b) => {
+				const cmp = Utils.compareVersions(versionKey(b), versionKey(a));
+				if (cmp !== 0) return cmp;
+				// 同版本号时保持稳定次序：创建时间 / id 降序
+				const ta = Date.parse(a?.created_at || "") || 0;
+				const tb = Date.parse(b?.created_at || "") || 0;
+				if (ta !== tb) return tb - ta;
+				return (b?.id || 0) - (a?.id || 0);
+			});
+
+		const stable = byVersionDesc(
+			releases.filter((r) => r?.prerelease !== true),
+		);
+		if (channel === "stable") return stable[0] ?? null;
+
+		const pre = byVersionDesc(
+			releases.filter((r) => r?.prerelease === true),
+		);
+		if (pre.length === 0) return stable[0] ?? null;
+		if (stable.length === 0) return pre[0];
+
+		return Utils.compareVersions(
+			versionKey(pre[0]),
+			versionKey(stable[0]),
+		) >= 0
+			? pre[0]
+			: stable[0];
+	}
+
 	private static async getLatestRelease(
 		owner: string,
 		repo: string,
 		channel: UpdateChannel = "stable",
 	): Promise<any> {
 		// Gitee 的 /releases 默认按创建时间「升序」返回（最旧在前），
-		// 不带 direction=desc 时 per_page=20 只会拿到最旧 20 条，
-		// 最新预发布/正式版根本不在其中：预发布用户取不到预发布，
-		// 正式用户反而会被装到最旧的非预发布版本。必须显式降序。
-		const url = `https://gitee.com/api/v5/repos/${owner}/${repo}/releases?per_page=20&direction=desc`;
+		// 不带 direction=desc 时只会拿到最旧一页，最新预发布/正式版根本不在其中。
+		// 必须显式降序；per_page 取平台单页上限 100，保证更高版本的正式版
+		// 不会因为预览版占据窗口而漏检。
+		const url = `https://gitee.com/api/v5/repos/${owner}/${repo}/releases?per_page=100&direction=desc`;
 		try {
 			const response = await this.request({
 				url,
@@ -669,21 +705,11 @@ export class GiteeService {
 				}
 			}
 
-			const matches = (release: any) =>
-				channel === "prerelease"
-					? release?.prerelease === true
-					: release?.prerelease !== true;
+			// 非数组单对象边界也走同一判据，避免维护两套逻辑
 			if (!Array.isArray(data)) {
-				return matches(data) ? data : null;
+				return data ? this.pickReleaseForChannel([data], channel) : null;
 			}
-			const candidates = data.filter(matches);
-			candidates.sort((a: any, b: any) => {
-				const ta = Date.parse(a.created_at || "") || 0;
-				const tb = Date.parse(b.created_at || "") || 0;
-				if (ta !== tb) return tb - ta;
-				return (b.id || 0) - (a.id || 0);
-			});
-			return candidates[0] ?? null;
+			return this.pickReleaseForChannel(data, channel);
 		} catch (e) {
 			console.error("Error fetching Gitee release:", e);
 		}
