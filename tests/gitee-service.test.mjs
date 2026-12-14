@@ -35,7 +35,7 @@ test.afterEach(() => {
 
 test('getLatestPluginManifest 走 API：release → assets → 下载 manifest', async () => {
 	const calls = useRequest((url) => {
-		if (url.endsWith('/releases?per_page=20&direction=desc')) {
+		if (url.endsWith('/releases?per_page=100&direction=desc')) {
 			return { status: 200, json: { id: 42, tag_name: 'v2.0.0' } };
 		}
 		if (url.endsWith('/releases/42/attach_files')) {
@@ -57,7 +57,7 @@ test('getLatestPluginManifest 走 API：release → assets → 下载 manifest',
 
 	assert.deepEqual(await GiteeService.getLatestPluginManifest(REPO), MANIFEST);
 	assert.deepEqual(calls, [
-		'https://gitee.com/api/v5/repos/johnnylearns/ioto-dashboard/releases?per_page=20&direction=desc',
+		'https://gitee.com/api/v5/repos/johnnylearns/ioto-dashboard/releases?per_page=100&direction=desc',
 		'https://gitee.com/api/v5/repos/johnnylearns/ioto-dashboard/releases/42/attach_files',
 		'https://gitee.example/manifest.json',
 	]);
@@ -65,7 +65,7 @@ test('getLatestPluginManifest 走 API：release → assets → 下载 manifest',
 
 test('getLatestPluginManifest 在 API 失败时抓 releases 页面拿 tag 再下载', async () => {
 	const calls = useRequest((url) => {
-		if (url.endsWith('/releases?per_page=20&direction=desc')) {
+		if (url.endsWith('/releases?per_page=100&direction=desc')) {
 			throw new Error('rate limited');
 		}
 		if (url.endsWith('/releases')) {
@@ -91,7 +91,7 @@ test('getLatestPluginManifest 在 API 失败时抓 releases 页面拿 tag 再下
 
 test('getLatestPluginManifest 在 API 与页面都失败时返回 null，不回落 master raw', async () => {
 	const calls = useRequest((url) => {
-		if (url.endsWith('/releases?per_page=20&direction=desc')) {
+		if (url.endsWith('/releases?per_page=100&direction=desc')) {
 			return { status: 500, json: {} };
 		}
 		if (url.endsWith('/releases')) {
@@ -114,7 +114,7 @@ test('getLatestPluginManifest 在 API 与页面都失败时返回 null，不回�
 
 test('getLatestPluginManifest 命中缓存后不再发请求，清缓存后重新请求', async () => {
 	const calls = useRequest((url) => {
-		if (url.endsWith('/releases?per_page=20&direction=desc')) {
+		if (url.endsWith('/releases?per_page=100&direction=desc')) {
 			return { status: 200, json: { id: 1, tag_name: 'v2.0.0' } };
 		}
 		if (url.endsWith('/attach_files')) {
@@ -143,7 +143,7 @@ test('getLatestPluginManifest 命中缓存后不再发请求，清缓存后重�
 
 test('parseRepoUrl 支持 owner/repo 与带 .git 的地址', async () => {
 	const calls = useRequest((url) => {
-		if (url.endsWith('/releases?per_page=20&direction=desc')) {
+		if (url.endsWith('/releases?per_page=100&direction=desc')) {
 			return { status: 200, json: { id: 1, tag_name: 'v1' } };
 		}
 		if (url.endsWith('/attach_files')) {
@@ -161,21 +161,21 @@ test('parseRepoUrl 支持 owner/repo 与带 .git 的地址', async () => {
 	});
 
 	await GiteeService.getLatestPluginManifest('johnnylearns/ioto-dashboard');
-	assert.ok(calls[0].includes('/repos/johnnylearns/ioto-dashboard/releases?per_page=20&direction=desc'));
+	assert.ok(calls[0].includes('/repos/johnnylearns/ioto-dashboard/releases?per_page=100&direction=desc'));
 
 	GiteeService.clearManifestCache();
 	await GiteeService.getLatestPluginManifest(
 		'https://gitee.com/johnnylearns/ioto-dashboard.git',
 	);
 	assert.ok(
-		calls.at(-3).includes('/repos/johnnylearns/ioto-dashboard/releases?per_page=20&direction=desc'),
+		calls.at(-3).includes('/repos/johnnylearns/ioto-dashboard/releases?per_page=100&direction=desc'),
 		'应去掉 .git 后缀',
 	);
 });
 
 test('installPluginFrom 通过 API 附件写入插件目录', async () => {
 	useRequest((url) => {
-		if (url.endsWith('/releases?per_page=20&direction=desc')) {
+		if (url.endsWith('/releases?per_page=100&direction=desc')) {
 			return { status: 200, json: { id: 7, tag_name: 'v2.0.0' } };
 		}
 		if (url.endsWith('/releases/7/attach_files')) {
@@ -237,7 +237,7 @@ test('installPluginFrom 对非法地址给出提示', async () => {
 /** 造一个「有 release 附件」的 Gitee 桩：manifest + main.js。 */
 function stubGiteeRelease(manifest, mainJs = 'console.log(9)') {
 	return useRequest((url) => {
-		if (url.endsWith('/releases?per_page=20&direction=desc')) {
+		if (url.endsWith('/releases?per_page=100&direction=desc')) {
 			return { status: 200, json: { id: 9, tag_name: `v${manifest.version}` } };
 		}
 		if (url.endsWith('/releases/9/attach_files')) {
@@ -451,7 +451,7 @@ test('R9：用户原本未启用旧 id 时迁移不新增条目', async () => {
 // ---------------------------------------------------------------------------
 
 const GITEE_RELEASE_LIST_URL =
-	'https://gitee.com/api/v5/repos/johnnylearns/ioto-dashboard/releases?per_page=20&direction=desc';
+	'https://gitee.com/api/v5/repos/johnnylearns/ioto-dashboard/releases?per_page=100&direction=desc';
 
 function giteeRelease(id, version, prerelease, published) {
 	return {
@@ -511,7 +511,7 @@ function useGiteeChannelRequest({
 	return calls;
 }
 
-test('Gitee prerelease 通道：只取 prerelease=true 的 release', async () => {
+test('Gitee prerelease 通道：预览版本号不低于正式版时取预览版', async () => {
 	useGiteeChannelRequest();
 	const result = await GiteeService.getLatestPluginManifest(
 		REPO,
@@ -526,6 +526,174 @@ test('Gitee 正式通道：显式排除 prerelease（越权修复）', async () 
 	assert.equal(result.version, '2.0.0');
 	assert.ok(calls.some((url) => url.endsWith('/releases/1/attach_files')));
 	assert.ok(!calls.some((url) => url.endsWith('/releases/2/attach_files')));
+});
+
+/** 用任意 release 列表造桩：attach_files 与 manifest 按 release id 一一对应。 */
+function useReleaseList(releases) {
+	return useRequest((url) => {
+		if (url === GITEE_RELEASE_LIST_URL) {
+			return { status: 200, json: releases };
+		}
+		const attach = url.match(/\/releases\/(\d+)\/attach_files$/);
+		if (attach) {
+			const id = Number(attach[1]);
+			return {
+				status: 200,
+				json: [
+					{
+						name: 'manifest.json',
+						browser_download_url: `https://gitee.example/manifest-${id}.json`,
+					},
+					{
+						name: 'main.js',
+						browser_download_url: `https://gitee.example/main-${id}.js`,
+					},
+				],
+			};
+		}
+		if (/^https:\/\/gitee\.example\/main-\d+\.js$/.test(url)) {
+			return { status: 200, text: 'console.log(1)' };
+		}
+		const manifest = url.match(/^https:\/\/gitee\.example\/manifest-(\d+)\.json$/);
+		if (manifest) {
+			const id = Number(manifest[1]);
+			const release = releases.find((r) => r.id === id);
+			const version = String(release.tag_name).replace(/^v/, '');
+			return {
+				status: 200,
+				text: JSON.stringify({ ...MANIFEST, version }),
+			};
+		}
+		throw new Error(`unexpected url: ${url}`);
+	});
+}
+
+test('Bug 复现：旧预览版仍存在时，内测通道应取版本更高的正式版', async () => {
+	const calls = useReleaseList([
+		// 正式版 2.1.0 先发布，预览版 2.0.0 后发布（时间序 ≠ 版本序）
+		giteeRelease(1, '2.1.0', false, '2026-11-20T10:00:00Z'),
+		giteeRelease(2, '2.0.0', true, '2026-12-10T10:00:00Z'),
+	]);
+	const result = await GiteeService.getLatestPluginManifest(REPO, 'prerelease');
+	assert.equal(result.version, '2.1.0');
+	assert.ok(calls.some((url) => url.endsWith('/releases/1/attach_files')));
+	assert.ok(!calls.some((url) => url.endsWith('/releases/2/attach_files')));
+});
+
+test('版本序 ≠ 创建序：内测通道按版本号而非发布时间选版', async () => {
+	useReleaseList([
+		giteeRelease(1, '2.1.0', false, '2026-11-20T10:00:00Z'),
+		giteeRelease(2, '2.0.5', true, '2026-12-10T10:00:00Z'),
+	]);
+	const result = await GiteeService.getLatestPluginManifest(REPO, 'prerelease');
+	assert.equal(result.version, '2.1.0');
+});
+
+test('版本号相等：内测通道按 >= 口径取预览版', async () => {
+	const calls = useReleaseList([
+		giteeRelease(1, '2.0.0', false, '2026-11-20T10:00:00Z'),
+		giteeRelease(2, '2.0.0', true, '2026-12-10T10:00:00Z'),
+	]);
+	const result = await GiteeService.getLatestPluginManifest(REPO, 'prerelease');
+	assert.equal(result.version, '2.0.0');
+	assert.ok(calls.some((url) => url.endsWith('/releases/2/attach_files')));
+});
+
+test('无正式版：内测通道降级取预览版', async () => {
+	useReleaseList([
+		giteeRelease(1, '1.0.0', true, '2026-11-20T10:00:00Z'),
+	]);
+	const result = await GiteeService.getLatestPluginManifest(REPO, 'prerelease');
+	assert.equal(result.version, '1.0.0');
+});
+
+test('正式通道不受影响：更高预览版也不选，只取最高正式版', async () => {
+	useReleaseList([
+		giteeRelease(1, '2.1.0', false, '2026-11-20T10:00:00Z'),
+		giteeRelease(2, '9.9.9', true, '2026-12-10T10:00:00Z'),
+	]);
+	const result = await GiteeService.getLatestPluginManifest(REPO, 'stable');
+	assert.equal(result.version, '2.1.0');
+});
+
+test('安装链路与检测链路同口径：内测安装写入更高正式版', async () => {
+	const releases = [
+		giteeRelease(1, '2.1.0', false, '2026-11-20T10:00:00Z'),
+		giteeRelease(2, '2.0.0', true, '2026-12-10T10:00:00Z'),
+	];
+	useReleaseList(releases);
+	const writes = [];
+	const app = {
+		vault: {
+			configDir: '.obsidian',
+			adapter: {
+				async exists() {
+					return false;
+				},
+				async mkdir() {},
+				async write(path, content) {
+					writes.push({ path, content });
+				},
+			},
+		},
+		plugins: { manifests: {}, enabledPlugins: new Set() },
+	};
+
+	const result = await GiteeService.installPluginFrom(app, REPO, {
+		autoReload: false,
+		channel: 'prerelease',
+		silent: true,
+	});
+	assert.equal(result.status, 'updated');
+	assert.equal(result.toVersion, '2.1.0');
+	const manifestWrite = writes.find((w) => w.path.endsWith('manifest.json'));
+	assert.equal(JSON.parse(manifestWrite.content).version, '2.1.0');
+});
+
+test('缓存按通道隔离：正式与内测两次请求互不串号', async () => {
+	const apiCalls = [];
+	useRequest((url) => {
+		if (url === GITEE_RELEASE_LIST_URL) {
+			apiCalls.push(url);
+			return {
+				status: 200,
+				json: [
+					giteeRelease(1, '2.1.0', false, '2026-11-20T10:00:00Z'),
+					giteeRelease(2, '2.2.0', true, '2026-12-10T10:00:00Z'),
+				],
+			};
+		}
+		const attach = url.match(/\/releases\/(\d+)\/attach_files$/);
+		if (attach) {
+			const id = Number(attach[1]);
+			return {
+				status: 200,
+				json: [
+					{ name: 'manifest.json', browser_download_url: `https://gitee.example/manifest-${id}.json` },
+				],
+			};
+		}
+		const manifest = url.match(/^https:\/\/gitee\.example\/manifest-(\d+)\.json$/);
+		if (manifest) {
+			const version = manifest[1] === '2' ? '2.2.0' : '2.1.0';
+			return { status: 200, text: JSON.stringify({ ...MANIFEST, version }) };
+		}
+		throw new Error(`unexpected url: ${url}`);
+	});
+
+	assert.equal(
+		(await GiteeService.getLatestPluginManifest(REPO, 'stable')).version,
+		'2.1.0',
+	);
+	assert.equal(
+		(await GiteeService.getLatestPluginManifest(REPO, 'prerelease')).version,
+		'2.2.0',
+	);
+	assert.equal(
+		(await GiteeService.getLatestPluginManifest(REPO, 'stable')).version,
+		'2.1.0',
+	);
+	assert.equal(apiCalls.length, 2, '各通道各请求一次，缓存互不覆盖');
 });
 
 /**
@@ -850,9 +1018,9 @@ test('回归：release 列表必须显式降序，否则 Gitee 默认升序会�
 	const preManifestUrl = 'https://gitee.example/asc-pre.json';
 	let listUrl = '';
 	useRequest((url) => {
-		if (url.includes('/releases?per_page=20')) {
+		if (url.includes('/releases?per_page=100')) {
 			listUrl = url;
-			// 模拟 Gitee 真实行为：不带 direction 时按创建时间升序，per_page=20 只拿到
+			// 模拟 Gitee 真实行为：不带 direction 时按创建时间升序，per_page=100 只拿到
 			// 最旧 20 条（最新预发布在列表之外，取不到）；带 direction=desc 时降序，
 			// 最新预发布排在最前。
 			if (url.includes('direction=desc')) {
@@ -899,5 +1067,9 @@ test('回归：release 列表必须显式降序，否则 Gitee 默认升序会�
 	assert.ok(
 		listUrl.includes('direction=desc'),
 		'release 列表请求必须显式带 direction=desc',
+	);
+	assert.ok(
+		listUrl.includes('per_page=100'),
+		'release 列表应拉满单页上限 100，避免更高正式版落在窗口外',
 	);
 });
