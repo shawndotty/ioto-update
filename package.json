@@ -1,6 +1,6 @@
 {
 	"name": "ioto-upate",
-	"version": "2.9.1",
+	"version": "2.9.2",
 	"description": "This is a plugin for installing and updating IOTO Framework",
 	"main": "main.js",
 	"scripts": {
